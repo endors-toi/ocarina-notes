@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.0.2
+
+- **Updating no longer shows an error on restart.** Ocarina Notes now swaps in the new version only
+  after it has fully closed. Updating *to* this version from 1.0.0 or 1.0.1 may still show the
+  error box once: close it, and the update finishes on its own.
+- **The release notes in Settings** use the whole width of the Updates card, instead of a narrow
+  strip.
+
 ## v1.0.1
 
 - The service's own README reads cleanly: its list of what the service checks is one list again.

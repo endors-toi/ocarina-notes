@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Reflection;
 using System.Security.Cryptography;
@@ -267,36 +268,67 @@ public sealed class Updater : IDisposable
             _log.Write($"Updates: the download of {offer.Tag} no longer matches its digest; nothing was replaced");
             return "The download no longer matches; check again.";
         }
-        try
-        {
-            if (File.Exists(Old))
-                File.Delete(Old);
-            File.Move(Exe, Old);
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-        {
-            _log.Write($"Updates: could not set this copy aside for {offer.Tag}: {e.Message}");
-            return $"Couldn't update: {e.Message}";
-        }
-        try
-        {
-            File.Move(Next, Exe);
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-        {
-            try
-            {
-                File.Move(Old, Exe);
-            }
-            catch (Exception undo) when (undo is IOException or UnauthorizedAccessException)
-            {
-                _log.Write($"Updates: could not put this copy back: {undo.Message}");
-            }
-            _log.Write($"Updates: could not put {offer.Tag} in place: {e.Message}");
-            return $"Couldn't update: {e.Message}";
-        }
-        _log.Write($"Updates: {offer.Tag} is in place; Ocarina Notes restarts into it");
+        _log.Write($"Updates: {offer.Tag} is put in place once Ocarina Notes has closed, and it starts again into it");
         return null;
+    }
+
+    public static bool HandOver(IReadOnlyList<string> updated, IReadOnlyList<string> unchanged, Logger log)
+    {
+        static string Quoted(string text) => "'" + text.Replace("'", "''") + "'";
+        static string List(IEnumerable<string> items) => "@(" + string.Join(",", items.Select(Quoted)) + ")";
+        var script = string.Join("\n",
+            $"$exe = {Quoted(Exe)}",
+            $"$next = {Quoted(Next)}",
+            $"$old = {Quoted(Old)}",
+            $"$log = {Quoted(DataDir.Log)}",
+            $"$p = Get-Process -Id {Environment.ProcessId} -ErrorAction SilentlyContinue",
+            "if ($p -and -not $p.WaitForExit(120000)) {",
+            "  Add-Content -LiteralPath $log -Value ('[{0:yyyy-MM-dd HH:mm:ss}] Updates: Ocarina Notes did not close within two minutes, so the update was left for the next restart' -f (Get-Date))",
+            "  exit",
+            "}",
+            "Start-Sleep -Milliseconds 300",
+            $"$start = {List(updated)}",
+            "$moved = $false",
+            "$done = $false",
+            "$problem = ''",
+            "for ($i = 0; $i -lt 40 -and -not $done; $i++) {",
+            "  try {",
+            "    if (-not $moved) {",
+            "      if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old -Force -ErrorAction Stop }",
+            "      Move-Item -LiteralPath $exe -Destination $old -ErrorAction Stop",
+            "      $moved = $true",
+            "    }",
+            "    Move-Item -LiteralPath $next -Destination $exe -ErrorAction Stop",
+            "    $done = $true",
+            "  } catch {",
+            "    $problem = $_.Exception.Message",
+            "    Start-Sleep -Milliseconds 250",
+            "  }",
+            "}",
+            "if (-not $done) {",
+            "  if ($moved -and -not (Test-Path -LiteralPath $exe)) { Move-Item -LiteralPath $old -Destination $exe -ErrorAction SilentlyContinue }",
+            "  Add-Content -LiteralPath $log -Value ('[{0:yyyy-MM-dd HH:mm:ss}] Updates: the update could not be put in place ({1}); Ocarina Notes starts again as it was' -f (Get-Date), $problem)",
+            $"  $start = {List(unchanged)}",
+            "}",
+            "Start-Process -FilePath $exe -WorkingDirectory (Split-Path -LiteralPath $exe) -ArgumentList $start");
+        try
+        {
+            var start = new ProcessStartInfo("powershell.exe")
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                WorkingDirectory = Path.GetTempPath()
+            };
+            foreach (var arg in new[] { "-NoProfile", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-EncodedCommand", Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes(script)) })
+                start.ArgumentList.Add(arg);
+            using var process = Process.Start(start);
+            return process is not null;
+        }
+        catch (Exception e) when (e is System.ComponentModel.Win32Exception or IOException or InvalidOperationException)
+        {
+            log.Write($"Updates: the update could not be handed over ({e.Message}); Ocarina Notes starts again as it was");
+            return false;
+        }
     }
 
     public static void Cleanup(Logger log)

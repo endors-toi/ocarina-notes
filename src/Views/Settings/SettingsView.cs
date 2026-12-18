@@ -723,7 +723,7 @@ public sealed class SettingsView : JournalPageView
                 case PathRow path:
                     path.Bounds = new Rectangle(location, new Size(room, path.RowHeight));
                     break;
-                case TextBox { Multiline: true } box:
+                case TextBoxBase { Multiline: true } box:
                     box.Bounds = new Rectangle(location, new Size(room, box.Height));
                     break;
                 case FlowLayoutPanel flow:

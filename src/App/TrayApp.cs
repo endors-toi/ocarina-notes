@@ -701,7 +701,12 @@ public sealed class TrayApp : ApplicationContext
             _settings?.ShowUpdateProblem(problem);
             return;
         }
-        Restart(Updater.UpdatedFlag, Updater.CurrentText);
+        var tray = _journal is { IsDisposed: false, Visible: true } ? Array.Empty<string>() : new[] { Autostart.TrayFlag };
+        Quit();
+        var unchanged = new[] { SwitchFlag }.Concat(tray).ToArray();
+        if (!Updater.HandOver(new[] { SwitchFlag, Updater.UpdatedFlag, Updater.CurrentText }.Concat(tray).ToArray(), unchanged, _log)
+            && !Installation.Start(Environment.ProcessPath!, unchanged))
+            _log.Write("Ocarina Notes could not start again");
     }
 
     public void Restart(params string[] args)
