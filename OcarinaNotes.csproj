@@ -1,0 +1,58 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net9.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>OcarinaNotes</AssemblyName>
+    <RootNamespace>OcarinaNotes</RootNamespace>
+    <ApplicationIcon>app.ico</ApplicationIcon>
+    <Product>Ocarina Notes</Product>
+    <AssemblyTitle>Ocarina Notes</AssemblyTitle>
+    <Version>1.0.0</Version>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>true</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+    <DebugType>none</DebugType>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <DefaultItemExcludes>$(DefaultItemExcludes);research\**;native\**;release\**;docs\**</DefaultItemExcludes>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <PackageReference Include="Google.Protobuf" Version="3.36.2" />
+    <PackageReference Include="Grpc.Tools" Version="2.85.0" PrivateAssets="all" />
+    <PackageReference Include="ZstdSharp.Port" Version="0.8.8" />
+    <PackageReference Include="BepuPhysics" Version="2.4.0" />
+    <PackageReference Include="Vortice.Direct3D11" Version="3.8.3" />
+    <PackageReference Include="Vortice.D3DCompiler" Version="3.8.3" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(UpdateChannel)' != ''">
+    <AssemblyMetadata Include="UpdateChannel" Value="$(UpdateChannel)" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Protobuf Include="protos\**\*.proto" ProtoRoot="protos" GrpcServices="None" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(Configuration)' == 'Release'">
+    <Compile Remove="src\Dev\**" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <NativeSource Include="native\*.c;native\*.h;native\*.asm;native\build.ps1" />
+    <EmbeddedResource Include="native\out\winhttp.dll" LogicalName="winhttp.dll" />
+    <EmbeddedResource Include="icons\hole.png" LogicalName="icons.hole.png" />
+  </ItemGroup>
+
+  <Target Name="BuildNative" BeforeTargets="BeforeBuild" Inputs="@(NativeSource)" Outputs="native\out\winhttp.dll">
+    <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildProjectDirectory)\native\build.ps1&quot;" />
+  </Target>
+
+</Project>

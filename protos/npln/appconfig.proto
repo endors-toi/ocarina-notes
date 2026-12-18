@@ -1,0 +1,25 @@
+syntax = "proto3";
+
+package nn.npln.appconfig.v1;
+
+import "google/protobuf/timestamp.proto";
+import "npln/common.proto";
+
+option csharp_namespace = "OcarinaNotes.Npln.Appconfig";
+
+message FindApplicationConfigRequest {
+  string field_1 = 1;
+  string field_2 = 2;
+}
+
+message FindApplicationConfigResponse {
+  FindApplicationConfigResponse_1 field_1 = 1;
+}
+
+message FindApplicationConfigResponse_1 {
+  string field_1 = 1;
+  string field_2 = 2;
+  nn.npln.common.MapValue field_3 = 3;
+  google.protobuf.Timestamp field_4 = 4;
+  string field_5 = 5;
+}

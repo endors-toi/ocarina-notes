@@ -1,0 +1,40 @@
+syntax = "proto3";
+
+package nn.npln.leaderboard.v1;
+
+import "google/protobuf/timestamp.proto";
+import "npln/common.proto";
+
+option csharp_namespace = "OcarinaNotes.Npln.Leaderboard";
+
+message RegisterScoreRequest {
+  Score field_1 = 1;
+  int64 field_2 = 2;
+}
+
+message Score {
+  string field_1 = 1;
+  string field_2 = 2;
+  int64 field_3 = 3;
+  string field_4 = 4;
+  nn.npln.common.MapValue field_5 = 5;
+  google.protobuf.Timestamp field_6 = 6;
+  Score_7 field_7 = 7;
+  Score_8 field_8 = 8;
+}
+
+message Score_7 {
+  string field_1 = 1;
+  int64 field_2 = 2;
+  string field_3 = 3;
+  nn.npln.common.MapValue field_4 = 4;
+  string field_5 = 5;
+  string field_6 = 6;
+  google.protobuf.Timestamp field_7 = 7;
+  google.protobuf.Timestamp field_8 = 8;
+}
+
+message Score_8 {
+  int64 field_1 = 1;
+  int64 field_2 = 2;
+}

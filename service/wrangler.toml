@@ -1,0 +1,28 @@
+name = "ocarina-notes-world"
+main = "worker.js"
+compatibility_date = "2025-12-01"
+
+[vars]
+DIFFICULTY = "20"
+WRITES_PER_DAY = "10000"
+BYTES_PER_DAY = "157286400"
+WRITES_PER_ADDRESS = "50"
+STORE_BYTES = "8589934592"
+RETENTION_DAYS = "90"
+
+[[r2_buckets]]
+binding = "STORE"
+bucket_name = "ocarina-notes-world"
+
+[[durable_objects.bindings]]
+name = "COUNTER"
+class_name = "Counter"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Budget"]
+
+[[migrations]]
+tag = "v2"
+deleted_classes = ["Budget"]
+new_sqlite_classes = ["Counter"]

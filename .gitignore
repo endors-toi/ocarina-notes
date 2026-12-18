@@ -1,0 +1,17 @@
+bin/
+obj/
+release/
+native/out/
+research/
+docs/
+src/Dev/
+CLAUDE.md
+LEDGER.md
+Design.md
+.vs/
+.claude/
+*.user
+*.stackdump
+tools/__pycache__/
+service/.wrangler/
+service/node_modules/

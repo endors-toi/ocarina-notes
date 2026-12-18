@@ -1,0 +1,167 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace OcarinaNotes;
+
+public sealed class Config
+{
+    public string TriforceFolder { get; set; } = "";
+
+    [JsonIgnore]
+    public Port Selected => Port.ByName("Triforce");
+
+    [JsonIgnore]
+    public string GameFolder
+    {
+        get => Installation.GameFolder ?? TriforceFolder;
+        set => TriforceFolder = Installation.Installed ? "" : value;
+    }
+
+    public bool ShortcutStart { get; set; } = false;
+    public bool ShortcutDesktop { get; set; } = false;
+
+    public bool Revival { get; set; } = true;
+    public int StandinPort { get; set; } = 47443;
+    public int PollSeconds { get; set; } = 2;
+    public bool Welcomed { get; set; } = false;
+    public bool StartWithWindows { get; set; } = false;
+    public bool CheckForUpdates { get; set; } = true;
+    public string UpdateFeed { get; set; } = "";
+    public bool HideUnvisited { get; set; } = false;
+    public bool NoSpoilers { get; set; } = false;
+    public bool HideHallUntilEntered { get; set; } = false;
+    public bool HideNextSteps { get; set; } = false;
+    public bool HideUnlearnedSongs { get; set; } = false;
+    public bool QuizReachedOnly { get; set; } = false;
+
+    [JsonIgnore]
+    public bool SpoilerMap => NoSpoilers || HideUnvisited;
+
+    [JsonIgnore]
+    public bool SpoilerHall => NoSpoilers || HideHallUntilEntered;
+
+    [JsonIgnore]
+    public bool SpoilerSteps => NoSpoilers || HideNextSteps;
+
+    [JsonIgnore]
+    public bool SpoilerSongs => NoSpoilers || HideUnlearnedSongs;
+
+    [JsonIgnore]
+    public bool SpoilerQuiz => NoSpoilers || QuizReachedOnly;
+
+    [JsonIgnore]
+    public bool AllSpoilers => HideUnvisited && HideHallUntilEntered && HideNextSteps && HideUnlearnedSongs && QuizReachedOnly;
+
+    public void SetSpoilers(bool on)
+    {
+        HideUnvisited = on;
+        HideHallUntilEntered = on;
+        HideNextSteps = on;
+        HideUnlearnedSongs = on;
+        QuizReachedOnly = on;
+        NoSpoilers = on;
+    }
+
+    public void SpoilerChanged() => NoSpoilers = AllSpoilers;
+
+    public bool RecordsProbe { get; set; } = false;
+    public string StudioFolder { get; set; } = "";
+    public bool AutoDecorateMilestones { get; set; } = true;
+    public bool AutoDecorateNpcs { get; set; } = true;
+    public bool CheatMode { get; set; } = false;
+    public bool ConfirmSpending { get; set; } = true;
+    public bool GlobalPlayData { get; set; } = false;
+    public string GlobalPlayDataName { get; set; } = "";
+    public string WorldPages { get; set; } = "";
+    public string WorldSubmit { get; set; } = "";
+
+#if DEBUG
+    public const string ServicePages = "http://127.0.0.1:8788";
+    public const string ServiceSubmit = "http://127.0.0.1:8787";
+#else
+    public const string ServicePages = "https://ocarina-notes-world.pages.dev";
+    public const string ServiceSubmit = "https://ocarina-notes-world.ocarina-notes-world.workers.dev";
+#endif
+
+    [JsonIgnore]
+    public string WorldPagesAddress => WorldPages.Trim() is { Length: > 0 } pages ? pages : ServicePages;
+
+    [JsonIgnore]
+    public string WorldSubmitAddress => WorldSubmit.Trim() is { Length: > 0 } submit ? submit : ServiceSubmit;
+    public bool WorldWiden { get; set; } = true;
+    public bool HeroesIntroSeen { get; set; } = false;
+    public bool PlaygroundBanned { get; set; } = false;
+    public int WorldDistance { get; set; } = 10;
+
+    [JsonIgnore]
+    public bool WorldOn => GlobalPlayData;
+    public string PauseTabScreen { get; set; } = Off;
+
+    public const string Off = "Off";
+
+    [JsonIgnore]
+    public TabScreen TabScreen => Features.PauseTab && Enum.TryParse<TabScreen>(PauseTabScreen, out var screen) && Enum.IsDefined(screen) && !int.TryParse(PauseTabScreen, out _) ? screen : TabScreen.None;
+
+    [JsonIgnore]
+    public bool PauseTab => TabScreen != TabScreen.None;
+    public bool TestControls { get; set; } = false;
+    public List<string> TestMods { get; set; } = new();
+    public string TestTabEnvSet { get; set; } = "";
+    public int CapturesDays { get; set; } = 0;
+    public int CapturesMegabytes { get; set; } = 5120;
+    public string MapPopOutBounds { get; set; } = "";
+    public bool MapPopOutPinned { get; set; } = false;
+    public bool TimelineNotices { get; set; } = true;
+    public bool AmiiboNotices { get; set; } = true;
+    public bool JukeboxNotices { get; set; } = true;
+    public bool JukeboxMuteGame { get; set; } = true;
+    public int JukeboxVolume { get; set; } = 80;
+    public string JukeboxView { get; set; } = "WorldMap";
+    public string JukeboxPlace { get; set; } = "KokiriForest";
+    public string JukeboxSpot { get; set; } = "";
+    public string JukeboxAge { get; set; } = "Child";
+    public int JukeboxClock { get; set; } = 36000;
+    public string JukeboxLink { get; set; } = "Running";
+    public int NoticeSeconds { get; set; } = 8;
+    public string StartView { get; set; } = nameof(JournalPage.Overview);
+    public string LastView { get; set; } = nameof(JournalPage.Overview);
+    public string PlayDataPeriod { get; set; } = nameof(PeriodKind.All);
+    public bool PlayDataCompare { get; set; } = false;
+    public string PlayDataLayer { get; set; } = "Story";
+    public string PlayDataFigures { get; set; } = PlayLedger.Days;
+    public string OverviewTab { get; set; } = "Actionable";
+    public bool RailNarrow { get; set; } = false;
+    public bool RecognizeCompositions { get; set; } = false;
+    public string RecordingsFolder { get; set; } = "";
+    public bool N64Mode { get; set; } = false;
+    public List<string> StackedSuits { get; set; } = new();
+
+    public const string LastShown = "Last";
+
+    [JsonIgnore]
+    public JournalPage StartPage => PageNamed(StartView == LastShown ? LastView : StartView);
+
+    public static JournalPage PageNamed(string name) =>
+        Enum.TryParse<JournalPage>(name, out var page) && Enum.IsDefined(page) && !int.TryParse(name, out _) && JournalViews.Offered(page) ? page : JournalPage.Overview;
+
+    static readonly JsonSerializerOptions Options = new() { WriteIndented = true };
+
+    public static Config Load(string path)
+    {
+        if (!File.Exists(path))
+        {
+            var fresh = new Config();
+            fresh.Save(path);
+            return fresh;
+        }
+        var text = File.ReadAllText(path);
+        var config = JsonSerializer.Deserialize<Config>(text) ?? new Config();
+        if (Installation.Installed)
+            config.TriforceFolder = "";
+        if (JsonSerializer.Serialize(config, Options) != text)
+            config.Save(path);
+        return config;
+    }
+
+    public void Save(string path) => File.WriteAllText(path, JsonSerializer.Serialize(this, Options));
+}

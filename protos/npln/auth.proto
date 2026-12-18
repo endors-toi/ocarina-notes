@@ -1,0 +1,95 @@
+syntax = "proto3";
+
+package nn.npln.auth.v1;
+
+import "google/protobuf/duration.proto";
+import "google/protobuf/timestamp.proto";
+
+option csharp_namespace = "OcarinaNotes.Npln.Auth";
+
+message IssuePrearrangedUserTokenRequest {
+  string tenant = 1;
+  int32 user_index = 2;
+  ExternalIdToken external_id_token = 3;
+}
+
+message IssuePrearrangedUserTokenResponse {
+  User user = 1;
+  Token token = 2;
+}
+
+message RefreshTokenRequest {
+  string user = 1;
+  string refresh_token = 2;
+}
+
+message RefreshTokenResponse {
+  Token token = 1;
+}
+
+message IssueTokenRequest {
+  string user = 1;
+  ExternalIdToken external_id_token = 2;
+}
+
+message IssueTokenResponse {
+  Token token = 1;
+}
+
+message IssueAnonymousUserTokenRequest {
+  string tenant = 1;
+  ExternalIdToken external_id_token = 2;
+}
+
+message IssueAnonymousUserTokenResponse {
+  Token token = 1;
+}
+
+message RefreshAnonymousTokenRequest {
+  string tenant = 1;
+  string refresh_token = 2;
+}
+
+message RefreshAnonymousTokenResponse {
+  Token token = 1;
+}
+
+message ListUsersRequest {
+  string parent = 1;
+}
+
+message ListUsersResponse {
+  repeated User users = 1;
+}
+
+message DeleteUserRequest {
+  string name = 1;
+}
+
+message CreateUserRequest {
+  string parent = 1;
+  User user = 2;
+  ExternalIdToken external_id_token = 3;
+}
+
+message Token {
+  string user = 1;
+  string access_token = 2;
+  string refresh_token = 3;
+  google.protobuf.Duration ttl = 4;
+}
+
+message ExternalIdToken {
+  oneof token {
+    string nsa_id_token = 1;
+    string dummy_ext_id_token = 2;
+  }
+}
+
+message User {
+  string name = 1;
+  string account = 2;
+  google.protobuf.Timestamp create_time = 3;
+  google.protobuf.Timestamp last_login_time = 4;
+  int64 short_id = 5;
+}

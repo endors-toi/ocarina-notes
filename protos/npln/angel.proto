@@ -1,0 +1,26 @@
+syntax = "proto3";
+
+package nn.npln.angel.v1;
+
+import "npln/common.proto";
+
+option csharp_namespace = "OcarinaNotes.Npln.Angel";
+
+message ConnectSessionRequest {
+  Payload field_1 = 1;
+}
+
+message Payload {
+  oneof value {
+    string field_1 = 1;
+    bytes field_2 = 2;
+    nn.npln.common.MapValue field_3 = 3;
+  }
+}
+
+message ConnectSessionResponse {
+  oneof value {
+    Payload field_1 = 1;
+    nn.npln.common.Heartbeat field_2 = 2;
+  }
+}

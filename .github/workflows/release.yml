@@ -1,0 +1,53 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+
+      - name: Check version
+        shell: pwsh
+        run: |
+          $version = ([xml](Get-Content OcarinaNotes.csproj)).Project.PropertyGroup.Version
+          if ("v$version" -ne "${{ github.ref_name }}") { throw "The tag ${{ github.ref_name }} does not match the project's version $version" }
+
+      - name: Release notes
+        shell: pwsh
+        run: |
+          $heading = "## ${{ github.ref_name }}"
+          $lines = Get-Content CHANGELOG.md
+          $start = [Array]::FindIndex($lines, [Predicate[string]]{ param($l) $l.Trim() -eq $heading })
+          if ($start -lt 0) { throw "CHANGELOG.md has no section $heading" }
+          $notes = @()
+          foreach ($line in @($lines | Select-Object -Skip ($start + 1))) {
+            if ($line -like '## *') { break }
+            $notes += $line
+          }
+          if (-not ($notes -join '').Trim()) { throw "CHANGELOG.md's section $heading is empty" }
+          Set-Content -Path notes.md -Value $notes -Encoding utf8
+
+      - name: Publish
+        run: dotnet publish OcarinaNotes.csproj -c Release -o out -p:UpdateChannel=github
+
+      - name: Check output
+        shell: pwsh
+        run: |
+          $files = @(Get-ChildItem out -File -Recurse)
+          if ($files.Count -ne 1 -or $files[0].Name -ne 'OcarinaNotes.exe') { throw "out holds $($files.Count) files: $($files.Name -join ', ')" }
+
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "${{ github.ref_name }}" out/OcarinaNotes.exe --title "Ocarina Notes ${{ github.ref_name }}" --notes-file notes.md

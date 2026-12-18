@@ -1,0 +1,28 @@
+namespace OcarinaNotes;
+
+public sealed record AppServices(
+    Config Config,
+    Action SaveConfig,
+    Logger Log,
+    MapSync Sync,
+    GossipQuests Gossip,
+    DocumentStore Store,
+    Uploads Uploads,
+    MessageNames Names,
+    HistoryNames History,
+    SceneData Scenes,
+    MapCatalog Maps,
+    PlayClock Play,
+    SaveTotals Totals,
+    QuizRecord Quiz,
+    AmiiboWatch Amiibo,
+    Figures Figures,
+    OcarinaSound Sound,
+    Compositions Compositions,
+    Jukebox? Jukebox,
+    JukeboxArt? JukeboxArt,
+    GameAudio GameAudio,
+    SaveKeeper Saves,
+    GameData Data,
+    WorldService World,
+    Action<Notice> Notice);

@@ -1,0 +1,76 @@
+syntax = "proto3";
+
+package ocarinanotes.play.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option csharp_namespace = "OcarinaNotes.Play";
+
+message Submission {
+  uint32 schema = 1;
+  string install_id = 2;
+  string save_id = 3;
+  string port = 4;
+  string companion_version = 5;
+  google.protobuf.Timestamp sent = 6;
+  string display_name = 7;
+  repeated Snapshot snapshots = 8;
+  repeated HallEvidence hall = 9;
+  Run run = 10;
+  string play_id = 11;
+}
+
+message Run {
+  Kind kind = 1;
+  string settings_id = 2;
+  string seed_id = 3;
+  string ootrr = 4;
+  bool provisional = 5;
+
+  enum Kind {
+    KIND_UNSPECIFIED = 0;
+    VANILLA = 1;
+    SEEDED = 2;
+    CLOSED = 3;
+    MODDED = 4;
+  }
+}
+
+message Snapshot {
+  uint32 percent = 1;
+  uint32 completion_definition = 2;
+  google.protobuf.Timestamp time = 3;
+  string slot_hash = 4;
+  Source source = 5;
+  map<string, bytes> lists = 6;
+  map<string, int64> totals = 7;
+  google.protobuf.Timestamp totals_saved = 8;
+}
+
+message HallEvidence {
+  google.protobuf.Timestamp time = 1;
+  string slot_hash = 2;
+  Source source = 3;
+  map<string, string> before = 4;
+  map<string, string> after = 5;
+  repeated History history = 6;
+  repeated google.protobuf.Timestamp settings_reads = 7;
+  repeated bytes leaderboard = 8;
+  map<string, int64> totals = 9;
+}
+
+message History {
+  google.protobuf.Timestamp time = 1;
+  int32 type = 2;
+  uint32 h1 = 3;
+  uint32 h2 = 4;
+  int64 i1 = 5;
+  int64 i2 = 6;
+  int64 secs = 7;
+}
+
+enum Source {
+  SOURCE_UNSPECIFIED = 0;
+  SESSION = 1;
+  SAVE = 2;
+}

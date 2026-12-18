@@ -1,0 +1,13 @@
+{
+  "gossip-clear": {
+    "about": "Clear the active Gossip Quest from the Journal's Active Quest card, leaving no quest active",
+    "steps": [
+      ["event", "Local\\OcarinaNotes.Show"],
+      ["wait", 1500],
+      ["click", "Ocarina Notes", 0.0244, 0.504],
+      ["wait", 1200],
+      {"do": ["press", "Ocarina Notes", "Clear"], "fails": "the Active Quest card shows no Clear: no quest is active"},
+      {"do": ["log", "companion", "Gossip: no quest is active", 3000], "fails": "the companion's log did not name the clear"}
+    ]
+  }
+}
