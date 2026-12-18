@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.0.1
+
+- The service's own README reads cleanly: its list of what the service checks is one list again.
+- This release mostly proves that updating works: if you're reading this inside Ocarina Notes, it
+  just found its first update.
+
 ## v1.0.0
 
 The first public release. Ocarina Notes brings ZELDA NOTES back to life on Triforce, the PC port

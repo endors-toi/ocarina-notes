@@ -18,14 +18,10 @@ files the companion fetches.
 - **Each address's share**: past `WRITES_PER_ADDRESS` accepted calls from one address in a UTC
   day, its calls are refused 429 too, so one machine cannot spend everyone's budget. The address is
   kept only as a hash salted with the day, and for two days.
-
 - **The store's ceiling**: the counter also sums the bytes written inside the last
   `RETENTION_DAYS` (the judge deletes raw submissions older than that), and past `STORE_BYTES`
   every send is refused 507, so storage never passes the free 10 GB. A withdrawal still goes through
   and gives its room back. The service goes dark rather than bill, and reopens as old data expires.
-
-`GET /v1/budget` answers the limits and the last week's counts of writes, bytes and refusals. It is
-public, holds nothing about any player, and feeds the judge's health report.
 - **The withdrawn marker**: an install that withdrew is refused 410.
 - **The key**: an install's first accepted submit stores the SHA-256 of its key, only if none is
   stored yet; every later call must present the same key, or it is refused 403.
@@ -33,6 +29,9 @@ public, holds nothing about any player, and feeds the judge's health report.
 Then it writes the body to `raw/<install>/<UTC time>-<first 16 hex of its SHA-256>.pb`. A
 withdrawal deletes everything under `raw/<install>/` and writes `withdrawn/<install>`. Nothing
 else is ever deleted or rewritten.
+
+`GET /v1/budget` answers the limits and the last week's counts of writes, bytes and refusals. It is
+public, holds nothing about any player, and feeds the judge's health report.
 
 ## Deploying
 
