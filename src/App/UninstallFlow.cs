@@ -5,7 +5,6 @@ public sealed class UninstallFlow
     readonly Config _config;
     readonly Logger _log;
     readonly Installer _installer;
-    readonly Standin _standin;
     readonly WorldService _world;
     readonly Notices _notices;
     readonly Func<IWin32Window?> _owner;
@@ -14,13 +13,14 @@ public sealed class UninstallFlow
     readonly Action _quit;
     bool _running;
 
-    public UninstallFlow(Config config, Logger log, Installer installer, Standin standin, WorldService world, Notices notices,
+    public bool Running => _running;
+
+    public UninstallFlow(Config config, Logger log, Installer installer, WorldService world, Notices notices,
         Func<IWin32Window?> owner, Action saveConfig, Action worldChanged, Action quit)
     {
         _config = config;
         _log = log;
         _installer = installer;
-        _standin = standin;
         _world = world;
         _notices = notices;
         _owner = owner;
@@ -52,16 +52,14 @@ public sealed class UninstallFlow
 
     bool GameClosed()
     {
-        while (_installer.GameRunningAt(_config.GameFolder))
-            if (!KitDialog.Show(_owner(), "Close the game first", $"{_config.Selected.Name} is running. Close the game, then uninstall.", "Try again"))
+        while (_installer.StillOpen() is { } open)
+            if (!KitDialog.Show(_owner(), "Close the game first", open, "Try again"))
                 return false;
         return true;
     }
 
     async Task<bool> Steps()
     {
-        if (!SettingsView.ConfirmZeldaNotesOff(_owner(), _standin.Map, _standin.Setting))
-            return false;
         var delete = new KitCheckBox { Text = "Also delete what Ocarina Notes collected", AutoSize = true, Checked = false, Margin = new Padding(0) };
         var detail = new FlowLayoutPanel
         {
@@ -81,7 +79,7 @@ public sealed class UninstallFlow
             Margin = new Padding(0, 4, 0, 0)
         });
         if (!KitDialog.Show(_owner(), "Uninstall Ocarina Notes",
-                $"Ocarina Notes and its bridge are removed, and {_config.Selected.Name}'s folder is proved as it was before the install. The game's own saves are never touched.",
+                $"Ocarina Notes and its bridge are removed, and the folder of {string.Join(" and ", _installer.Bridged().Select(m => m.Port).DefaultIfEmpty(_config.Selected.Name).Distinct())} is proved as it was before the install. If ZELDA NOTES is on in the game's options, it is switched off, since the game may not start with it on without Ocarina Notes. Nothing else of the game's saves is touched.",
                 "Uninstall", detail))
             return false;
         var everything = delete.Checked;
@@ -106,15 +104,18 @@ public sealed class UninstallFlow
         }
         if (!GameClosed())
             return false;
-        if (_installer.Installed() is not null)
+        if (_installer.Bridged().Count > 0)
         {
-            var outcome = await Task.Run(_installer.Uninstall);
+            if (Installation.RemoveDeferring(_config.Triforce) is { } stays)
+                _log.Write($"Uninstall: {stays}");
+            var outcome = await Task.Run(_installer.UninstallEverywhere);
             if (!outcome.Ok)
             {
                 KitDialog.Tell(_owner(), "Ocarina Notes couldn't uninstall", outcome.Message);
                 return false;
             }
         }
+        Installation.RemoveEmptied(_config.Triforce);
         var problems = new List<string>();
         foreach (var (what, act) in new (string, Action)[]
         {

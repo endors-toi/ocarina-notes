@@ -9,6 +9,7 @@ public sealed record FileRecord(string Name, long Size, string Sha256);
 public sealed class Manifest
 {
     public string InstallPath { get; set; } = "";
+    public string Port { get; set; } = "Triforce";
     public DateTime InstalledAt { get; set; }
     public List<FileRecord> Files { get; set; } = new();
     public List<FileRecord> Added { get; set; } = new();
@@ -32,6 +33,10 @@ public sealed class Manifest
 
     [JsonIgnore]
     public bool Installed => UninstalledAt is null;
+
+    static int _changes;
+
+    public static int Changes => Volatile.Read(ref _changes);
 
     static readonly JsonSerializerOptions Options = new() { WriteIndented = true };
 
@@ -59,8 +64,21 @@ public sealed class Manifest
     public void Save()
     {
         if (FilePath == "")
-            FilePath = Path.Combine(DataDir.Manifests, $"install-{InstalledAt:yyyyMMdd-HHmmss}.json");
+        {
+            var name = $"install-{InstalledAt:yyyyMMdd-HHmmss}";
+            FilePath = Path.Combine(DataDir.Manifests, $"{name}.json");
+            for (var n = 2; File.Exists(FilePath); n++)
+                FilePath = Path.Combine(DataDir.Manifests, $"{name}-{n}.json");
+        }
         File.WriteAllText(FilePath, JsonSerializer.Serialize(this, Options));
+        Interlocked.Increment(ref _changes);
+    }
+
+    public void Discard()
+    {
+        if (FilePath != "" && File.Exists(FilePath))
+            File.Delete(FilePath);
+        Interlocked.Increment(ref _changes);
     }
 
     public FileRecord? AddedFile(string name) =>

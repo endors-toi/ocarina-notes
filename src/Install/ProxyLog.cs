@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 
 namespace OcarinaNotes;
@@ -19,9 +20,20 @@ public sealed record ProxyGroups(string Runtime, string? Version, bool OtherGame
 public static class ProxyLog
 {
     const int Tail = 256 * 1024;
+    const string Loaded = "loaded,";
     const string GroupsOf = "groups of ";
     const string Group = "group ";
+    const string StandingDown = "standing down";
     const string OtherGame = "standing down: this is not the game build";
+
+    sealed class Session
+    {
+        public string? Runtime;
+        public string? Version;
+        public bool OtherGame;
+        public bool StoodDown;
+        public readonly Dictionary<string, string> Outcomes = new(StringComparer.Ordinal);
+    }
 
     static string[] TailLines()
     {
@@ -35,79 +47,71 @@ public static class ProxyLog
         return Encoding.UTF8.GetString(buffer).Split('\n');
     }
 
-    static string? Message(string line)
+    static bool Read(string line, out int process, out string message)
     {
+        process = 0;
+        message = "";
         var first = line.IndexOf("] [", StringComparison.Ordinal);
         if (first < 0)
-            return null;
+            return false;
+        var colon = line.IndexOf(':', first + 3);
         var second = line.IndexOf("] ", first + 3, StringComparison.Ordinal);
-        return second < 0 ? null : line[(second + 2)..].TrimEnd('\r');
+        if (second < 0 || colon < 0 || colon > second
+            || !int.TryParse(line.AsSpan(first + 3, colon - first - 3), NumberStyles.None, CultureInfo.InvariantCulture, out process))
+            return false;
+        message = line[(second + 2)..].TrimEnd('\r');
+        return true;
     }
 
-    public static bool NewestSessionStoodDown()
+    static List<Session> Sessions()
     {
-        var stoodDown = false;
+        var sessions = new List<Session>();
+        var open = new Dictionary<int, Session>();
         foreach (var line in TailLines())
         {
-            if (line.Contains("] loaded,"))
-                stoodDown = false;
-            else if (line.Contains("] standing down"))
-                stoodDown = true;
+            if (!Read(line, out var process, out var message))
+                continue;
+            if (message.StartsWith(Loaded, StringComparison.Ordinal))
+            {
+                sessions.Add(open[process] = new Session());
+                continue;
+            }
+            if (!open.TryGetValue(process, out var session))
+                continue;
+            if (message.StartsWith(StandingDown, StringComparison.Ordinal))
+            {
+                session.StoodDown = true;
+                session.OtherGame |= message.StartsWith(OtherGame, StringComparison.Ordinal);
+            }
+            else if (message.StartsWith(GroupsOf, StringComparison.Ordinal))
+            {
+                var rest = message[GroupsOf.Length..];
+                var space = rest.IndexOf(' ');
+                session.Runtime = space < 0 ? rest : rest[..space];
+                var named = space < 0 ? "" : rest[(space + 1)..].Trim();
+                session.Version = named.Length == 0 || named.StartsWith('(') ? null : named;
+            }
+            else if (session.Runtime is not null && message.StartsWith(Group, StringComparison.Ordinal)
+                && message.IndexOf(": ", StringComparison.Ordinal) is var cut && cut > Group.Length)
+                session.Outcomes[message[Group.Length..cut]] = message[(cut + 2)..].Trim();
         }
-        return stoodDown;
+        return sessions;
     }
+
+    static Session? Newest(Port port) =>
+        Sessions().LastOrDefault(s => s.Outcomes.Count > 0 && string.Equals(s.Runtime, port.ExeName, StringComparison.OrdinalIgnoreCase));
+
+    public static bool NewestSessionStoodDown(Port port) => Newest(port) is { StoodDown: true };
 
     public static ProxyGroups? NewestSessionGroups(Port port)
     {
-        ProxyGroups? newest = null;
-        string? runtime = null;
-        string? version = null;
-        var otherGame = false;
-        Dictionary<string, string>? outcomes = null;
-        void Close()
-        {
-            if (runtime is not null && outcomes is { Count: > 0 } && string.Equals(runtime, port.ExeName, StringComparison.OrdinalIgnoreCase))
-                newest = new ProxyGroups(runtime, version, otherGame, outcomes);
-        }
         try
         {
-            foreach (var line in TailLines())
-            {
-                if (line.Contains("] loaded,"))
-                {
-                    Close();
-                    runtime = null;
-                    version = null;
-                    otherGame = false;
-                    outcomes = null;
-                    continue;
-                }
-                if (Message(line) is not { } message)
-                    continue;
-                if (message.StartsWith(OtherGame, StringComparison.Ordinal))
-                    otherGame = true;
-                else if (message.StartsWith(GroupsOf, StringComparison.Ordinal))
-                {
-                    var rest = message[GroupsOf.Length..];
-                    var space = rest.IndexOf(' ');
-                    runtime = space < 0 ? rest : rest[..space];
-                    var named = space < 0 ? "" : rest[(space + 1)..].Trim();
-                    version = named.Length == 0 || named.StartsWith('(') ? null : named;
-                    outcomes = new Dictionary<string, string>(StringComparer.Ordinal);
-                }
-                else if (outcomes is not null && message.StartsWith(Group, StringComparison.Ordinal))
-                {
-                    var colon = message.IndexOf(": ", StringComparison.Ordinal);
-                    if (colon > Group.Length)
-                        outcomes[message[Group.Length..colon]] = message[(colon + 2)..].Trim();
-                }
-            }
+            return Newest(port) is { } newest ? new ProxyGroups(newest.Runtime!, newest.Version, newest.OtherGame, newest.Outcomes) : null;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             return null;
         }
-        Close();
-        return newest;
     }
 }

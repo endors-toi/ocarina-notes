@@ -22,8 +22,6 @@ struct hook
     int found;
     int duplicate;
     volatile LONG seen;
-    const char *symbol;
-    char resolved[24];
     int through;
     int optional;
     int repair;
@@ -70,9 +68,9 @@ void hooks_install(HINSTANCE self);
 int hooks_prepare(const wchar_t *path, const uint8_t *base);
 void hooks_report(int installed);
 int guest_known_game(const wchar_t *runtime);
+int runtime_is_triforce(const wchar_t *runtime);
+int runtime_known(const wchar_t *runtime);
 int coff_resolve(const wchar_t *path, hook *wanted, size_t count);
-int coff_guest_functions(const wchar_t *path, uint64_t **out, size_t *count);
-int guest_resolve(const wchar_t *runtime, hook *wanted, size_t count);
 
 int net_wait(uintptr_t s, short events, int timeout);
 uintptr_t net_socket(int fd);

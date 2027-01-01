@@ -10,6 +10,7 @@ typedef struct settings
     wchar_t log[MAX_PATH];
     int test_controls;
     int tab;
+    wchar_t game[72];
 } settings;
 
 extern settings g_settings;

@@ -1987,7 +1987,7 @@ void tab_folder(int placed)
     if (n == 0 || n >= MAX_PATH)
         return;
     wchar_t *slash = wcsrchr(exe, L'\\');
-    if (!slash || _wcsicmp(slash + 1, L"Triforce.exe") != 0)
+    if (!slash || !runtime_is_triforce(exe))
         return;
     *slash = 0;
     wchar_t on[MAX_PATH], off[MAX_PATH];

@@ -102,6 +102,8 @@ public sealed class AmiiboWatch : IDisposable
     {
         if (!_figures.Unlocked)
             return "Cards unlock when Link first steps into Hyrule Field";
+        if (!_config.OnTriforce)
+            return "Cards are read on Triforce only for now.";
         if (_block is null)
             return "The touchpoint could not be set up; see the log";
         if (_installer.Installed() is null)

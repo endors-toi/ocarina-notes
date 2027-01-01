@@ -107,62 +107,6 @@ static const char *coff_name(const coff_view *v, const uint8_t *rec, char shortn
     return shortname;
 }
 
-int coff_guest_functions(const wchar_t *path, uint64_t **out, size_t *count)
-{
-    coff_view v;
-    if (!coff_open(path, &v))
-        return 0;
-    size_t cap = 1 << 16, n = 0;
-    uint64_t *list = (uint64_t *)malloc(cap * sizeof *list);
-    int ok = list != NULL;
-    char shortname[9];
-    for (uint64_t i = 0; ok && i < v.nsyms; i++)
-    {
-        const uint8_t *rec = v.image + v.symbols + i * 18;
-        uint8_t naux = rec[17];
-        int16_t secnum = *(const int16_t *)(rec + 12);
-        uint16_t type = *(const uint16_t *)(rec + 14);
-        i += naux;
-        if (secnum <= 0 || secnum > v.fh->NumberOfSections || (type >> 4) != 2)
-            continue;
-        const char *name = coff_name(&v, rec, shortname);
-        if (!name || name[0] != 'f' || name[1] != '_' || !name[2])
-            continue;
-        uint64_t address = 0;
-        const char *c = name + 2;
-        for (; *c; c++)
-        {
-            int digit = *c >= '0' && *c <= '9' ? *c - '0' : *c >= 'a' && *c <= 'f' ? *c - 'a' + 10 : -1;
-            if (digit < 0 || address >> 60)
-                break;
-            address = address << 4 | (uint64_t)digit;
-        }
-        if (*c)
-            continue;
-        if (n == cap)
-        {
-            uint64_t *grown = (uint64_t *)realloc(list, cap * 2 * sizeof *list);
-            if (!grown)
-            {
-                ok = 0;
-                break;
-            }
-            list = grown;
-            cap *= 2;
-        }
-        list[n++] = address;
-    }
-    coff_close(&v);
-    if (!ok)
-    {
-        free(list);
-        return 0;
-    }
-    *out = list;
-    *count = n;
-    return 1;
-}
-
 int coff_resolve(const wchar_t *path, hook *wanted, size_t count)
 {
     coff_view v;

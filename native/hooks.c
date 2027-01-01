@@ -14,7 +14,6 @@ uint64_t (*rt_sys_alloc)(uint64_t size, uint64_t align);
 #define IH(name, fn) { "imp_" name, fn, KIND_HOST, 0 }
 #define IHO(name, fn) { "imp_" name, fn, KIND_HOST, 0, .through = 1, .optional = 1, .group = GROUP_SAVES }
 #define H(name) { name, NULL, KIND_HELPER, 0 }
-#define S(sdk_name, fn) { NULL, fn, KIND_FUNCTION, 0, .symbol = sdk_name }
 #define FT(addr, fn) { "f_" addr, fn, KIND_FUNCTION, 0, .through = 1 }
 #define FTO(addr, fn) { "f_" addr, fn, KIND_FUNCTION, 0, .through = 1, .optional = 1, .group = GROUP_PHOTO }
 #define FR(addr, fn) { "f_" addr, fn, KIND_FUNCTION, 0, .repair = 1 }
@@ -115,8 +114,8 @@ static hook g_hooks[] = {
     F("855773d0", h_clock_start),
     F("855773e0", h_clock_result),
 
-    S("_ZN2nn6crypto36GenerateCryptographicallyRandomBytesEPvm", h_random),
-    S("_ZN2nn4time26StandardNetworkSystemClock3nowEv", h_clock_now),
+    F("85058170", h_random),
+    F("85578490", h_clock_now),
 
     FR("824f43dc", h_curl_setopt),
     FTR("824d5de0", h_curl_base64url_encode),
@@ -172,6 +171,8 @@ static hook g_hooks[] = {
 #define PATCH_SIZE 14
 #define THUNK_SIZE 32
 #define TRAMPOLINE_SIZE 64
+#define NEAR_JUMP 6
+#define REACH 0x7F000000ULL
 
 static int g_tab_placed;
 
@@ -236,8 +237,16 @@ static const IMAGE_RUNTIME_FUNCTION_ENTRY *pdata_containing(const uint8_t *base,
     return &table[lo - 1];
 }
 
-static int instruction_length(const uint8_t *p)
+static int short_jump(const uint8_t *p)
 {
+    return (p[0] & 0xF0) == 0x70;
+}
+
+static int instruction_length(const uint8_t *p, int *relative)
+{
+    *relative = 0;
+    if (short_jump(p))
+        return 2;
     int n = 0;
     int wide = 0;
     if ((p[n] & 0xF0) == 0x40)
@@ -288,7 +297,10 @@ static int instruction_length(const uint8_t *p)
                 n += 4;
         }
         else if (mod == 0 && rm == 5)
-            return 0;
+        {
+            *relative = n;
+            n += 4;
+        }
         if (mod == 1)
             n += 1;
         else if (mod == 2)
@@ -300,14 +312,87 @@ static int instruction_length(const uint8_t *p)
 static uint32_t movable_prologue(const uint8_t *code)
 {
     uint32_t n = 0;
+    uint32_t grown = 0;
+    int relative;
     while (n < PATCH_SIZE)
     {
-        int length = instruction_length(code + n);
+        int length = instruction_length(code + n, &relative);
         if (!length)
             return 0;
+        grown += short_jump(code + n) ? NEAR_JUMP : (uint32_t)length;
         n += (uint32_t)length;
     }
+    if (grown > TRAMPOLINE_SIZE - PATCH_SIZE)
+        return 0;
+    for (uint32_t at = 0; at < n; at += (uint32_t)instruction_length(code + at, &relative))
+    {
+        int64_t target = (int64_t)at + 2 + (int8_t)code[at + 1];
+        if (short_jump(code + at) && target >= 0 && target < n)
+            return 0;
+    }
     return n;
+}
+
+static int near_displacement(uint8_t *at, const uint8_t *target, const uint8_t *next)
+{
+    int64_t reach = (int64_t)(target - next);
+    int32_t displacement = (int32_t)reach;
+    memcpy(at, &displacement, sizeof displacement);
+    return reach == displacement;
+}
+
+static uint32_t move_prologue(uint8_t *to, const uint8_t *code, uint32_t moved)
+{
+    uint32_t out = 0;
+    for (uint32_t n = 0; n < moved;)
+    {
+        int relative;
+        int length = instruction_length(code + n, &relative);
+        const uint8_t *next = code + n + length;
+        if (short_jump(code + n))
+        {
+            to[out] = 0x0F;
+            to[out + 1] = (uint8_t)(code[n] + 0x10);
+            if (!near_displacement(to + out + 2, next + (int8_t)code[n + 1], to + out + NEAR_JUMP))
+                return 0;
+            out += NEAR_JUMP;
+        }
+        else
+        {
+            memcpy(to + out, code + n, (size_t)length);
+            if (relative)
+            {
+                int32_t displacement;
+                memcpy(&displacement, code + n + relative, sizeof displacement);
+                if (!near_displacement(to + out + relative, next + displacement, to + out + length))
+                    return 0;
+            }
+            out += (uint32_t)length;
+        }
+        n += (uint32_t)length;
+    }
+    return out;
+}
+
+static uint8_t *allocate_near(const uint8_t *base, size_t size)
+{
+    const IMAGE_NT_HEADERS64 *nt = (const IMAGE_NT_HEADERS64 *)(base + ((const IMAGE_DOS_HEADER *)base)->e_lfanew);
+    uint64_t end = (uint64_t)base + nt->OptionalHeader.SizeOfImage;
+    uint64_t limit = (uint64_t)base + REACH;
+    SYSTEM_INFO system;
+    GetSystemInfo(&system);
+    uint64_t grain = system.dwAllocationGranularity;
+    MEMORY_BASIC_INFORMATION found;
+    for (uint64_t at = end; at < limit && VirtualQuery((const void *)at, &found, sizeof found); at = (uint64_t)found.BaseAddress + found.RegionSize)
+    {
+        uint64_t start = ((uint64_t)found.BaseAddress + grain - 1) & ~(grain - 1);
+        if (found.State != MEM_FREE || start + size > (uint64_t)found.BaseAddress + found.RegionSize || start + size > limit)
+            continue;
+        uint8_t *memory = (uint8_t *)VirtualAlloc((void *)start, size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+        if (memory)
+            return memory;
+    }
+    return (uint8_t *)VirtualAlloc(NULL, size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
 }
 
 static int check(const uint8_t *base, hook *h, uint32_t unimplemented)
@@ -369,7 +454,7 @@ static int check(const uint8_t *base, hook *h, uint32_t unimplemented)
                 plog("check failed: %s begins with an instruction the trampoline cannot move", h->name);
                 return 0;
             }
-            if (h->moved > extent || h->moved > TRAMPOLINE_SIZE - PATCH_SIZE)
+            if (h->moved > extent)
             {
                 plog("check failed: %s is shorter than its moved prologue (%lu bytes)", h->name, h->moved);
                 return 0;
@@ -400,12 +485,6 @@ static int patch(uint8_t *target, const uint8_t *thunk)
 static int patched(const hook *h)
 {
     return h->kind != KIND_HELPER && !h->skipped;
-}
-
-static int port_needs_repairs(const wchar_t *path)
-{
-    const wchar_t *slash = wcsrchr(path, L'\\');
-    return _wcsicmp(slash ? slash + 1 : path, L"Triforce.exe") != 0;
 }
 
 static const wchar_t *g_runtime;
@@ -558,6 +637,13 @@ static void runtime_version(const wchar_t *runtime, char *out, size_t size)
     const wchar_t *exe = slash + 1;
     const wchar_t *dot = wcsrchr(exe, L'.');
     int stem = (int)(dot ? dot - exe : (ptrdiff_t)wcslen(exe));
+    if (stem > 5 && _wcsnicmp(exe + stem - 5, L"-game", 5) == 0)
+        stem -= 5;
+    if (stem == 9 && _wcsnicmp(exe, L"HeyListen", 9) == 0)
+    {
+        exe = L"hookshot";
+        stem = 8;
+    }
     wchar_t dir[MAX_PATH];
     if (wcsncpy_s(dir, MAX_PATH, runtime, (size_t)(slash - runtime)) != 0)
         return;
@@ -624,14 +710,9 @@ void hooks_report(int installed)
 int hooks_prepare(const wchar_t *path, const uint8_t *base)
 {
     g_runtime = path;
-    g_triforce = !port_needs_repairs(path);
+    g_triforce = runtime_is_triforce(path);
     if (!guest_known_game(path))
         return 0;
-    if (!guest_resolve(path, g_hooks, HOOK_COUNT))
-    {
-        plog("standing down: a hook target the game exports could not be placed");
-        return 0;
-    }
     if (!coff_resolve(path, g_hooks, HOOK_COUNT))
     {
         plog("standing down: symbol table unreadable");
@@ -643,7 +724,7 @@ int hooks_prepare(const wchar_t *path, const uint8_t *base)
         resolved += g_hooks[i].found;
     plog("resolved %zu of %zu symbols", resolved, HOOK_COUNT);
 
-    if (!port_needs_repairs(path))
+    if (g_triforce)
     {
         int repairs = 0;
         for (size_t i = 0; i < HOOK_COUNT; i++)
@@ -716,11 +797,36 @@ static int install(void)
     rt_curl_url_copy = (void (*)(uint64_t *))(base + helper("f_824e60f0")->rva);
 
     size_t region = HOOK_COUNT * (THUNK_SIZE + TRAMPOLINE_SIZE);
-    uint8_t *thunks = (uint8_t *)VirtualAlloc(NULL, region, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    uint8_t *thunks = allocate_near(base, region);
     if (!thunks)
     {
         plog("standing down: cannot allocate thunks (%lu)", GetLastError());
         return 0;
+    }
+    for (size_t i = 0; i < HOOK_COUNT; i++)
+    {
+        if (!g_hooks[i].through || g_hooks[i].skipped)
+            continue;
+        uint8_t *tr = thunks + HOOK_COUNT * THUNK_SIZE + i * TRAMPOLINE_SIZE;
+        memset(tr, 0xCC, TRAMPOLINE_SIZE);
+        uint32_t moved = move_prologue(tr, base + g_hooks[i].rva, g_hooks[i].moved);
+        if (!moved)
+        {
+            if (!g_hooks[i].optional || !g_hooks[i].group)
+            {
+                plog("standing down: %s begins with an address its trampoline cannot reach", g_hooks[i].name);
+                VirtualFree(thunks, 0, MEM_RELEASE);
+                return 0;
+            }
+            leave_out(g_hooks[i].group, g_hooks[i].name);
+            plog("%s begins with an address its trampoline cannot reach; its group is left out, and the others are installed without it", g_hooks[i].name);
+            continue;
+        }
+        tr[moved] = 0xFF;
+        tr[moved + 1] = 0x25;
+        memset(tr + moved + 2, 0, 4);
+        *(uint64_t *)(tr + moved + 6) = (uint64_t)(base + g_hooks[i].rva + g_hooks[i].moved);
+        g_hooks[i].original = (void (*)(uint64_t *))tr;
     }
     for (size_t i = 0; i < HOOK_COUNT; i++)
     {
@@ -733,16 +839,6 @@ static int install(void)
         t[11] = 0x25;
         memset(t + 12, 0, 4);
         *(uint64_t *)(t + 16) = (uint64_t)&dispatch;
-        if (!g_hooks[i].through || g_hooks[i].skipped)
-            continue;
-        uint8_t *tr = thunks + HOOK_COUNT * THUNK_SIZE + i * TRAMPOLINE_SIZE;
-        memset(tr, 0xCC, TRAMPOLINE_SIZE);
-        memcpy(tr, base + g_hooks[i].rva, g_hooks[i].moved);
-        tr[g_hooks[i].moved] = 0xFF;
-        tr[g_hooks[i].moved + 1] = 0x25;
-        memset(tr + g_hooks[i].moved + 2, 0, 4);
-        *(uint64_t *)(tr + g_hooks[i].moved + 6) = (uint64_t)(base + g_hooks[i].rva + g_hooks[i].moved);
-        g_hooks[i].original = (void (*)(uint64_t *))tr;
     }
     DWORD old;
     if (!VirtualProtect(thunks, region, PAGE_EXECUTE_READ, &old))
@@ -808,12 +904,12 @@ static int install(void)
     if (rt_rx_option && rt_vk)
         plog("amiibo: the reader hooks are placed on rx_option (moved %lu bytes) and rx_option_set; they pass every call through until the companion's reader block exists",
             reader->moved);
-    else if (port_needs_repairs(path) == 0)
+    else if (g_triforce)
         plog("amiibo: the reader hooks are not placed; Triforce's reader runs as upstream");
     g_tab_placed = tab;
     if (tab)
         plog("tab: the pause tab's 2 hooks are placed, with its 18 helpers");
-    else if (port_needs_repairs(path) == 0)
+    else if (g_triforce)
         plog("tab: the pause tab's hooks are not placed; the menu is the game's");
     return 1;
 }

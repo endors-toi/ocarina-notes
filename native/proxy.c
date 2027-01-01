@@ -1,5 +1,6 @@
 #include <stdarg.h>
 #include <stdio.h>
+#include <string.h>
 #include <wchar.h>
 #include "hooks.h"
 
@@ -44,6 +45,7 @@ void settings_load(HINSTANCE self)
     GetPrivateProfileStringW(L"proxy", L"log", L"", g_settings.log, MAX_PATH, ini);
     g_settings.test_controls = GetPrivateProfileIntW(L"proxy", L"test_controls", 0, ini);
     g_settings.tab = GetPrivateProfileIntW(L"proxy", L"tab", 0, ini);
+    GetPrivateProfileStringW(L"proxy", L"game", L"", g_settings.game, _countof(g_settings.game), ini);
     settings_path(ini, folder, g_settings.ca_der);
     settings_path(ini, folder, g_settings.log);
 
@@ -117,12 +119,46 @@ static int crash_watch(DWORD *game, char *run, size_t room)
     return 1;
 }
 
+static int older_bridge(HINSTANCE self)
+{
+    static const wchar_t mark[] = L"ocarina_notes\\ocarina_notes.ini";
+    wchar_t path[MAX_PATH];
+    DWORD n = GetModuleFileNameW(self, path, MAX_PATH);
+    wchar_t *slash = n && n < MAX_PATH ? wcsrchr(path, L'\\') : NULL;
+    if (!slash || wcscpy_s(slash + 1, MAX_PATH - (slash + 1 - path), L"winhttp.dll") != 0)
+        return 0;
+    const uint8_t *image = (const uint8_t *)GetModuleHandleW(path);
+    if (!image)
+        return 0;
+    const IMAGE_NT_HEADERS64 *nt = (const IMAGE_NT_HEADERS64 *)(image + ((const IMAGE_DOS_HEADER *)image)->e_lfanew);
+    const IMAGE_SECTION_HEADER *section = IMAGE_FIRST_SECTION(nt);
+    for (WORD i = 0; i < nt->FileHeader.NumberOfSections; i++, section++)
+    {
+        if (!(section->Characteristics & IMAGE_SCN_MEM_READ) || section->Misc.VirtualSize < sizeof mark)
+            continue;
+        const uint8_t *data = image + section->VirtualAddress;
+        for (size_t at = 0; at + sizeof mark <= section->Misc.VirtualSize; at += sizeof(wchar_t))
+            if (memcmp(data + at, mark, sizeof mark) == 0)
+                return 1;
+    }
+    return 0;
+}
+
 BOOL WINAPI DllMain(HINSTANCE self, DWORD reason, LPVOID reserved)
 {
     (void)reserved;
     if (reason == DLL_PROCESS_ATTACH)
     {
+        wchar_t runtime[MAX_PATH];
+        DWORD length = GetModuleFileNameW(NULL, runtime, MAX_PATH);
+        if (length == 0 || length >= MAX_PATH || !runtime_known(runtime))
+            return TRUE;
         settings_load(self);
+        if (older_bridge(self))
+        {
+            plog("the older bridge, winhttp.dll, is loaded beside this one and serves the game; this one only forwards");
+            return TRUE;
+        }
         DWORD game;
         char run[64];
         if (crash_watch(&game, run, sizeof run))

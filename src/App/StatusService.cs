@@ -37,6 +37,10 @@ public sealed class StatusService
 
     public event Action<string, Connection>? StatusChanged;
 
+    public event Action<Port>? BridgePutBack;
+
+    public event Action? Looked;
+
     public StatusService(Config config, Logger log, Installer installer, Standin standin)
     {
         _config = config;
@@ -75,10 +79,11 @@ public sealed class StatusService
         var status = _installer.Status();
         if (status != GameRunning)
             return (status, Installed(status));
-        if (ProxyLog.NewestSessionStoodDown())
-            return ProxyLog.NewestSessionGroups(_config.Selected)?.OtherGame == true
+        var port = _config.Selected;
+        if (ProxyLog.NewestSessionStoodDown(port))
+            return ProxyLog.NewestSessionGroups(port)?.OtherGame == true
                 ? ("Not the game version Ocarina Notes knows", new Connection(ConnectionKind.Attention, "Unknown game version"))
-                : ($"Zelda Notes isn't available on this {_config.Selected.Name} version", new Connection(ConnectionKind.Attention, $"ZELDA NOTES unavailable on this {_config.Selected.Name} version"));
+                : ($"Zelda Notes isn't available on this {port.Name} version", new Connection(ConnectionKind.Attention, $"ZELDA NOTES unavailable on this {port.Name} version"));
         if (_standin.Failure is not null)
             return ("Stand-in failed — see log", new Connection(ConnectionKind.Attention, "Stand-in failed to start"));
         if (_standin.Connected)
@@ -97,6 +102,9 @@ public sealed class StatusService
 
     void Tick()
     {
+        foreach (var port in _installer.PutBack())
+            BridgePutBack?.Invoke(port);
+        Looked?.Invoke();
         var (status, state) = Compose();
         if (status == _status)
             return;

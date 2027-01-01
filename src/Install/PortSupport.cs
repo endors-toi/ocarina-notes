@@ -29,10 +29,13 @@ public sealed class PortSupport
         (ProxyGroups.Tab, "Pause tab")
     };
 
-    public static PortSupport Read(Config config)
+    public static IEnumerable<(string Group, string Title)> For(Port port) =>
+        Features.Where(f => (port == Port.Triforce || f.Group is ProxyGroups.Core or ProxyGroups.Photo or ProxyGroups.Saves) && (OcarinaNotes.Features.PauseTab || f.Group != ProxyGroups.Tab));
+
+    public static PortSupport Read(Config config) => Read(config.Selected, config.GameFolder);
+
+    public static PortSupport Read(Port port, string folder)
     {
-        var port = config.Selected;
-        var folder = config.GameFolder;
         var found = port.Matches(folder);
         ProxyGroups? groups = null;
         try

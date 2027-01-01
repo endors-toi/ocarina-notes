@@ -8,7 +8,8 @@ public sealed record Outcome(bool Ok, string Message);
 
 public sealed class Installer
 {
-    public const string ProxyName = "winhttp.dll";
+    public const string ProxyName = "winmm.dll";
+    const string RetiredProxyName = "winhttp.dll";
     public const string SettingsName = "ocarina_notes.ini";
     public static readonly string SettingsEntry = Path.Combine(Installation.Folder, SettingsName);
 
@@ -18,6 +19,11 @@ public sealed class Installer
     readonly Config _config;
     readonly Logger _log;
     readonly object _lock = new();
+    int _working;
+    readonly HashSet<string> _waiting = new(StringComparer.OrdinalIgnoreCase);
+    readonly Dictionary<string, (DateTime Built, DateTime At)> _tried = new(StringComparer.OrdinalIgnoreCase);
+    static readonly TimeSpan Settled = TimeSpan.FromSeconds(10);
+    static readonly TimeSpan Again = TimeSpan.FromMinutes(10);
 
     public Installer(Config config, Logger log)
     {
@@ -25,7 +31,11 @@ public sealed class Installer
         _log = log;
     }
 
-    static Port PortAt(string folder) => Port.Detect(folder) ?? Port.All[0];
+    static Port PortAt(string folder) => Port.Detect(folder) ?? Port.Triforce;
+
+    static Port PortOf(Manifest manifest) => Port.ByName(manifest.Port);
+
+    static string BinOf(Manifest manifest) => PortOf(manifest).Bin(manifest.Folder);
 
     public static string Bin(string folder) => PortAt(folder).Bin(folder);
 
@@ -36,8 +46,6 @@ public sealed class Installer
     public const string ProxyMissingStatus = "Bridge missing — reinstall";
     public const string ProxyStaleStatus = "Bridge out of date — reinstall";
     public const string WaitingStatus = "Waiting for the game";
-
-    public static string NotAPort => "This folder isn't a Triforce install: Triforce.exe with triforce_vk.dll was not found.";
 
     static byte[] LoadProxy()
     {
@@ -55,7 +63,44 @@ public sealed class Installer
         string.Equals(name, ProxyName, StringComparison.OrdinalIgnoreCase)
         || string.Equals(name, SettingsName, StringComparison.OrdinalIgnoreCase);
 
+    static bool IsRetired(string name) => string.Equals(name, RetiredProxyName, StringComparison.OrdinalIgnoreCase);
+
+    static bool HoldsRetired(Manifest manifest) => manifest.AddedFile(RetiredProxyName) is not null;
+
     public bool GameRunningAt(string folder) => StartedAt(folder) is not null;
+
+    public bool AnyGameRunning() => (_config.GameFolder != "" && GameRunningAt(_config.GameFolder)) || Known().Any(m => GameRunningAt(m.Folder));
+
+    public bool Busy => Volatile.Read(ref _working) > 0;
+
+    Tuple<int, List<Manifest>>? _known;
+
+    List<Manifest> Known()
+    {
+        var changes = Manifest.Changes;
+        if (_known is { } known && known.Item1 == changes)
+            return known.Item2;
+        var installed = Manifest.Latest().Where(m => m.Installed).ToList();
+        _known = Tuple.Create(changes, installed);
+        return installed;
+    }
+
+    public IReadOnlyList<Manifest> Bridged() => Known();
+
+    static bool LauncherOpen(Port port)
+    {
+        if (port.Launcher is null)
+            return false;
+        var open = Process.GetProcessesByName(port.Launcher);
+        foreach (var process in open)
+            process.Dispose();
+        return open.Length > 0;
+    }
+
+    string? Blocked(Port port, string folder) =>
+        GameRunningAt(folder) ? $"{port.Name} is running. Close the game first."
+        : LauncherOpen(port) ? $"{port.Launcher}.exe is still open. Close it first."
+        : null;
 
     DateTime? StartedAt(string folder) => GameProcess(folder)?.Started;
 
@@ -87,34 +132,72 @@ public sealed class Installer
         return first;
     }
 
-    byte[] SettingsBytes()
+    byte[]? SettingsBytes(Port port, string folder)
     {
+        var home = Installation.GameFolder is { } own && SamePath(own, folder);
+        string? game = null;
+        if (port.BuildFile is not null)
+        {
+            if (port.BuiltFrom(folder) is not { } module)
+                return null;
+            game = Convert.ToHexString(module).ToLowerInvariant();
+        }
         var text = new StringBuilder()
             .Append("[proxy]\r\n")
             .Append($"enabled={(_config.Revival ? 1 : 0)}\r\n")
             .Append($"standin_port={_config.StandinPort}\r\n")
-            .Append($"ca_der={(Installation.Installed ? Path.GetRelativePath(DataDir.Root, DataDir.CaDer) : DataDir.CaDer)}\r\n")
-            .Append($"log={(Installation.Installed ? Path.GetRelativePath(DataDir.Root, DataDir.ProxyLog) : DataDir.ProxyLog)}\r\n")
+            .Append($"ca_der={(home ? Path.GetRelativePath(DataDir.Root, DataDir.CaDer) : DataDir.CaDer)}\r\n")
+            .Append($"log={(home ? Path.GetRelativePath(DataDir.Root, DataDir.ProxyLog) : DataDir.ProxyLog)}\r\n")
             .Append($"test_controls={(_config.TestControls ? 1 : 0)}\r\n")
-            .Append($"tab={(Features.PauseTab ? 1 : 0)}\r\n")
+            .Append($"tab={(Features.PauseTab && port == Port.Triforce ? 1 : 0)}\r\n")
+            .Append(game is null ? "" : $"game={game}\r\n")
             .ToString();
         return Encoding.Unicode.GetPreamble().Concat(Encoding.Unicode.GetBytes(text)).ToArray();
     }
 
     public Outcome Install(string folder)
     {
-        lock (_lock)
+        Interlocked.Increment(ref _working);
+        try
         {
-            var outcome = InstallLocked(folder);
-            _log.Write($"Install: {outcome.Message}");
-            return outcome;
+            lock (_lock)
+            {
+                var outcome = InstallLocked(folder);
+                _log.Write($"Install: {outcome.Message}");
+                return outcome;
+            }
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _working);
+        }
+    }
+
+    Outcome? InstallAgain(string folder)
+    {
+        Interlocked.Increment(ref _working);
+        try
+        {
+            lock (_lock)
+            {
+                if (Manifest.Latest(folder) is not { Installed: true })
+                    return null;
+                var outcome = InstallLocked(folder);
+                _log.Write($"Install: {outcome.Message}");
+                return outcome;
+            }
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _working);
         }
     }
 
     Outcome InstallLocked(string folder)
     {
         if (!IsPort(folder))
-            return new(false, NotAPort);
+            return new(false, "No supported version of the game was found in this folder.");
+        folder = Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder));
         var port = PortAt(folder);
         if (port.OtherGame(folder) is { } other)
             return new(false, other);
@@ -135,6 +218,17 @@ public sealed class Installer
                 return new(false, $"{port.Relative(name)} already exists and wasn't added by Ocarina Notes. Nothing was changed.");
             ours.Add(name);
         }
+        if (ours.Contains(ProxyName) && LauncherOpen(port))
+            return new(false, $"{port.Launcher}.exe is still open. Close it before reinstalling.");
+        var retired = reinstalling ? previous!.AddedFile(RetiredProxyName) : null;
+        if (retired is not null)
+        {
+            var path = Path.Combine(bin, RetiredProxyName);
+            if (File.Exists(path) && Manifest.Hash(bin, path).Sha256 == retired.Sha256)
+                ours.Add(RetiredProxyName);
+            else
+                retired = null;
+        }
 
         DataDir.Create();
         try
@@ -146,41 +240,47 @@ public sealed class Installer
             return new(false, $"Could not create the local certificate authority: {e.Message}. Nothing was changed.");
         }
         var proxy = EmbeddedProxy.Value;
-        var settings = SettingsBytes();
+        if (SettingsBytes(port, folder) is not { } settings)
+            return new(false, $"The game file this {port.Name} was built from couldn't be read. Nothing was changed.");
         var manifest = new Manifest
         {
             InstallPath = Manifest.PathOf(folder),
+            Port = port.Name,
             InstalledAt = DateTime.Now,
-            Files = Manifest.HashFolder(bin, ours.Contains, port.Recursive),
+            Files = Manifest.HashFolder(bin, ours.Contains, false),
             Added = new() { Manifest.Hash(ProxyName, proxy), Manifest.Hash(SettingsEntry, settings) }
         };
+        if (retired is not null)
+            manifest.SetAdded(retired);
         if (reinstalling)
             CarryFigures(previous!, manifest, bin);
         var home = Path.Combine(bin, Installation.Folder);
         var created = !Directory.Exists(home);
         if (created && !manifest.AddedFolders.Contains(Installation.Folder, StringComparer.OrdinalIgnoreCase))
             manifest.AddedFolders.Add(Installation.Folder);
-        manifest.Save();
-
-        var written = new List<string>();
+        var written = new List<(string Path, byte[]? Before)>();
         try
         {
+            manifest.Save();
             if (created)
                 Directory.CreateDirectory(home);
             foreach (var (name, bytes) in new[] { (ProxyName, proxy), (SettingsEntry, settings) })
             {
                 var path = Path.Combine(bin, name);
+                written.Add((path, File.Exists(path) ? File.ReadAllBytes(path) : null));
                 File.WriteAllBytes(path, bytes);
-                written.Add(path);
             }
         }
         catch (Exception e)
         {
-            foreach (var path in written)
+            foreach (var (path, before) in written)
             {
                 try
                 {
-                    File.Delete(path);
+                    if (before is null)
+                        File.Delete(path);
+                    else
+                        File.WriteAllBytes(path, before);
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
@@ -197,9 +297,14 @@ public sealed class Installer
                 {
                 }
             }
-            manifest.UninstalledAt = DateTime.Now;
-            manifest.Result = $"Install failed: {e.Message}";
-            manifest.Save();
+            if (reinstalling)
+                manifest.Discard();
+            else
+            {
+                manifest.UninstalledAt = DateTime.Now;
+                manifest.Result = $"Install failed: {e.Message}";
+                manifest.Save();
+            }
             return new(false, $"Install failed and was rolled back: {e.Message}");
         }
 
@@ -211,7 +316,7 @@ public sealed class Installer
             previous.Save();
         }
         var tab = "";
-        if (_config.PauseTab)
+        if (_config.PauseTab && port == Port.Triforce)
             tab = PlaceTab(folder, manifest, reinstalling ? previous : null) is { } problem ? $" The pause tab was not built: {problem}." : " The pause tab was built.";
         else if (reinstalling && previous is { } old && TabRecorded(old))
             tab = RemoveTabFiles(bin, old) is { } left ? $" The pause tab's mod could not be fully removed: {left}" : " The pause tab's mod was removed.";
@@ -220,7 +325,7 @@ public sealed class Installer
 
     void DropLeftovers(Manifest previous, Manifest manifest, string bin)
     {
-        foreach (var record in previous.Added.Where(r => manifest.AddedFile(r.Name) is null && !UnderTab(r.Name)
+        foreach (var record in previous.Added.Where(r => (IsRetired(r.Name) || manifest.AddedFile(r.Name) is null) && !UnderTab(r.Name)
                      && !r.Name.StartsWith(FigureFile.Folder + "\\", StringComparison.OrdinalIgnoreCase)))
         {
             var path = Path.Combine(bin, record.Name);
@@ -231,6 +336,8 @@ public sealed class Installer
                     File.Delete(path);
                     _log.Write($"Install: removed {record.Name}, which this install no longer adds");
                 }
+                if (manifest.Added.RemoveAll(r => IsRetired(r.Name) && IsRetired(record.Name)) > 0)
+                    manifest.Save();
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
@@ -247,7 +354,7 @@ public sealed class Installer
             if (File.Exists(path) && Manifest.Hash(bin, path).Sha256 == record.Sha256)
                 manifest.SetAdded(record);
         }
-        foreach (var name in previous.AddedFolders.Where(n => !IsTabFolder(n) && !(Installation.Installed && string.Equals(n, Installation.Folder, StringComparison.OrdinalIgnoreCase))))
+        foreach (var name in previous.AddedFolders.Where(n => !IsTabFolder(n) && !(Installation.GameFolder is { } own && SamePath(own, bin) && string.Equals(n, Installation.Folder, StringComparison.OrdinalIgnoreCase))))
             if (Directory.Exists(Path.Combine(bin, name)) && !manifest.AddedFolders.Contains(name, StringComparer.OrdinalIgnoreCase))
                 manifest.AddedFolders.Add(name);
     }
@@ -298,7 +405,7 @@ public sealed class Installer
             IReadOnlyList<TabModFile> files;
             try
             {
-                files = TabMod.Build(folder, _log, _config.TestTabEnvSet, _config.TestControls ? WriteLayoutDocument : null);
+                files = TabMod.Build(new FolderFiles(Path.Combine(folder, "romfs")), _log, _config.TestTabEnvSet, _config.TestControls ? WriteLayoutDocument : null);
             }
             catch (Exception e)
             {
@@ -402,7 +509,7 @@ public sealed class Installer
 
     void SyncTabLocked(Manifest manifest)
     {
-        if (TabRecorded(manifest) == _config.PauseTab)
+        if (PortOf(manifest) != Port.Triforce || TabRecorded(manifest) == _config.PauseTab)
             return;
         var key = $"{manifest.FilePath}|{_config.PauseTab}";
         if (_tabTried == key || GameRunningAt(manifest.Folder))
@@ -418,7 +525,7 @@ public sealed class Installer
     {
         lock (_lock)
         {
-            var manifest = Installed();
+            var manifest = Installed(_config.Triforce);
             if (manifest is null)
                 return new(false, "Ocarina Notes isn't installed in Triforce.");
             var bin = Bin(manifest.Folder);
@@ -460,24 +567,57 @@ public sealed class Installer
         }
     }
 
-    public Outcome Uninstall()
+    public Outcome UninstallEverywhere()
     {
-        lock (_lock)
+        foreach (var folder in Known().OrderBy(m => PortOf(m) == Port.Triforce).Select(m => m.Folder).ToList())
+            if (Uninstall(folder) is { Ok: false } stopped)
+                return stopped;
+        return new(true, "Every bridge was removed.");
+    }
+
+    public string? StillOpen()
+    {
+        foreach (var manifest in Known())
+            if (Blocked(PortOf(manifest), manifest.Folder) is { } open)
+                return open;
+        return _config.GameFolder != "" ? Blocked(_config.Selected, _config.GameFolder) : null;
+    }
+
+    public Outcome Uninstall(string folder)
+    {
+        Interlocked.Increment(ref _working);
+        try
         {
-            var outcome = UninstallLocked();
-            _log.Write($"Uninstall: {outcome.Message}");
-            return outcome;
+            lock (_lock)
+            {
+                var outcome = UninstallLocked(folder);
+                _log.Write($"Uninstall: {outcome.Message}");
+                return outcome;
+            }
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _working);
         }
     }
 
-    Outcome UninstallLocked()
+    Outcome UninstallLocked(string folder)
     {
-        var manifest = Manifest.Latest(_config.GameFolder);
+        var manifest = Manifest.Latest(folder);
         if (manifest is not { Installed: true })
-            return new(false, $"Ocarina Notes isn't installed in {_config.Selected.Name}.");
-        var port = PortAt(manifest.Folder);
-        if (GameRunningAt(manifest.Folder))
-            return new(false, $"{port.Name} is running. Close the game before uninstalling.");
+            return new(false, $"Ocarina Notes isn't installed in {PortAt(folder).Name}.");
+        var port = PortOf(manifest);
+        if (Blocked(port, manifest.Folder) is { } blocked)
+            return new(false, blocked);
+        if (!Directory.Exists(manifest.Folder))
+        {
+            if (!Directory.Exists(Path.GetPathRoot(manifest.Folder)))
+                return new(false, $"{port.Name}'s folder can't be reached: {manifest.Folder}. Connect its drive, then try again.");
+            manifest.UninstalledAt = DateTime.Now;
+            manifest.Result = $"{port.Name}'s folder is gone, and the bridge with it.";
+            manifest.Save();
+            return new(true, manifest.Result);
+        }
 
         var bin = port.Bin(manifest.Folder);
         var problems = new List<string>();
@@ -500,6 +640,24 @@ public sealed class Installer
         }
         if (problems.Count > 0)
             return new(false, "Not restored, and nothing was removed — " + string.Join("; ", problems) + ".");
+
+        if (port != Port.Triforce)
+        {
+            var (off, problem) = ZeldaNotesSwitch.OffIn(port, manifest.Folder, () => Blocked(port, manifest.Folder));
+            if (off > 0)
+                _log.Write($"Uninstall: ZELDA NOTES switched off in {off} option save{(off == 1 ? "" : "s")} of {port.Name}; the saves as they were are kept in {ZeldaNotesSwitch.Kept}");
+            if (problem is not null)
+                return new(false, $"Nothing was removed — ZELDA NOTES could not be switched off in {port.Name}'s saves: {problem}. Without Ocarina Notes, {port.Name} may not start while it is on.");
+        }
+        for (var number = 1; port == Port.Triforce && number <= TriforceFiles.Count; number++)
+        {
+            var root = TriforceFiles.RootOf(manifest.Folder, number);
+            var (switched, problem) = new TriforceSaves(this, manifest.Folder, root).ZeldaNotesOff();
+            if (switched > 0)
+                _log.Write($"Uninstall: ZELDA NOTES switched off in {switched} option save{(switched == 1 ? "" : "s")} of {Path.GetFileName(root)}");
+            if (problem is not null)
+                return new(false, $"Nothing was removed — ZELDA NOTES could not be switched off in File {number}: {problem}. Without Ocarina Notes, some Triforce versions can't start while it is on.");
+        }
 
         var tabLeft = TabRecorded(manifest) || Directory.Exists(Path.Combine(bin, TabMod.OffFolder)) ? RemoveTabFiles(bin, manifest) : null;
         foreach (var added in manifest.Added)
@@ -543,7 +701,7 @@ public sealed class Installer
             }
         }
 
-        var now = Manifest.HashFolder(bin, _ => false, port.Recursive);
+        var now = Manifest.HashFolder(bin, _ => false, false);
         var before = manifest.Files.ToDictionary(f => f.Name, StringComparer.OrdinalIgnoreCase);
         var after = now.ToDictionary(f => f.Name, StringComparer.OrdinalIgnoreCase);
         var differences = new List<string>();
@@ -583,12 +741,13 @@ public sealed class Installer
     {
         try
         {
-            var bin = Bin(manifest.Folder);
+            var bin = BinOf(manifest);
             var path = Path.Combine(bin, SettingsEntry);
             var recorded = manifest.AddedFile(SettingsEntry);
             if (!File.Exists(path) || recorded is null)
                 return;
-            var settings = SettingsBytes();
+            if (SettingsBytes(PortOf(manifest), manifest.Folder) is not { } settings)
+                return;
             var wanted = Manifest.Hash(SettingsEntry, settings);
             if (wanted.Sha256 == recorded.Sha256)
                 return;
@@ -614,10 +773,11 @@ public sealed class Installer
         foreach (var manifest in Manifest.Latest().Where(m => m.Installed))
         {
             var folder = manifest.Folder;
-            var proxy = Path.Combine(Bin(folder), ProxyName);
+            var bin = BinOf(manifest);
+            var proxy = Path.Combine(bin, ProxyName);
             try
             {
-                if (!File.Exists(proxy) || Manifest.Hash(Bin(folder), proxy).Sha256 == EmbeddedProxyHash.Value)
+                if (!HoldsRetired(manifest) && (!File.Exists(proxy) || Manifest.Hash(bin, proxy).Sha256 == EmbeddedProxyHash.Value))
                     continue;
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
@@ -625,20 +785,55 @@ public sealed class Installer
                 results.Add($"Updates: could not read the bridge in {folder}: {e.Message}");
                 continue;
             }
-            if (GameRunningAt(folder))
+            if (Blocked(PortOf(manifest), folder) is { } blocked)
             {
-                results.Add($"Updates: the game in {folder} is running, so its bridge waits for a reinstall from Settings");
+                lock (_lock)
+                    _waiting.Add(folder);
+                results.Add($"Updates: the bridge in {folder} is reinstalled later: {blocked}");
                 continue;
             }
-            var outcome = Install(folder);
+            if (InstallAgain(folder) is not { } outcome)
+                continue;
             results.Add(outcome.Ok ? $"Updates: reinstalled the bridge in {folder}" : $"Updates: could not reinstall the bridge in {folder}: {outcome.Message}");
         }
         return results;
     }
 
-    public Manifest? Installed()
+    public List<Port> PutBack()
     {
-        var manifest = Manifest.Latest(_config.GameFolder);
+        var back = new List<Port>();
+        foreach (var manifest in Known())
+        {
+            var port = PortOf(manifest);
+            var folder = manifest.Folder;
+            var missing = !File.Exists(Path.Combine(BinOf(manifest), ProxyName));
+            bool waiting;
+            lock (_lock)
+                waiting = _waiting.Contains(folder);
+            if ((!missing && !waiting) || (missing && HoldsRetired(manifest)) || !port.Matches(folder))
+                continue;
+            var built = File.GetLastWriteTimeUtc(port.Exe(folder));
+            if (DateTime.UtcNow - built < Settled || GameRunningAt(folder) || (!missing && LauncherOpen(port)))
+                continue;
+            if (_tried.TryGetValue(folder, out var last) && last.Built == built && DateTime.UtcNow - last.At < Again)
+                continue;
+            _tried[folder] = (built, DateTime.UtcNow);
+            if (InstallAgain(folder) is not { Ok: true })
+                continue;
+            _tried.Remove(folder);
+            lock (_lock)
+                _waiting.Remove(folder);
+            if (missing)
+                back.Add(port);
+        }
+        return back;
+    }
+
+    public Manifest? Installed() => Installed(_config.GameFolder);
+
+    public Manifest? Installed(string folder)
+    {
+        var manifest = Manifest.Latest(folder);
         return manifest is { Installed: true } ? manifest : null;
     }
 
@@ -650,13 +845,27 @@ public sealed class Installer
 
     string StatusLocked()
     {
-        var manifest = Installed();
+        if (_config.HasTriforce && Installed(_config.Triforce) is { } tabbed)
+            SyncTabLocked(tabbed);
+        return BridgeLocked(_config.GameFolder);
+    }
+
+    public string BridgeIn(string folder)
+    {
+        lock (_lock)
+            return BridgeLocked(folder);
+    }
+
+    string BridgeLocked(string folder)
+    {
+        var manifest = Installed(folder);
         if (manifest is null)
             return NotInstalledStatus;
-        SyncTabLocked(manifest);
         if (PortAt(manifest.Folder).OtherGame(manifest.Folder) is not null)
             return OtherGameStatus;
         var proxy = Path.Combine(Bin(manifest.Folder), ProxyName);
+        if (HoldsRetired(manifest))
+            return ProxyStaleStatus;
         if (!File.Exists(proxy))
             return ProxyMissingStatus;
         if (Manifest.Hash(Bin(manifest.Folder), proxy).Sha256 != EmbeddedProxyHash.Value)
