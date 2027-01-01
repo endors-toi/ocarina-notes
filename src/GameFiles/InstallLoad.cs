@@ -2,20 +2,20 @@ namespace OcarinaNotes;
 
 public sealed class InstallLoad<T> where T : class
 {
-    readonly Func<string, T?> _load;
+    readonly Func<GameSource, T?> _load;
     readonly Action<Exception> _failed;
     readonly object _lock = new();
-    string _folder;
+    GameSource _source;
     Task<T?> _loading;
 
     public event Action? Ready;
 
-    public InstallLoad(string folder, Func<string, T?> load, Action<Exception> failed)
+    public InstallLoad(GameSource source, Func<GameSource, T?> load, Action<Exception> failed)
     {
         _load = load;
         _failed = failed;
-        _folder = folder;
-        _loading = Start(folder);
+        _source = source;
+        _loading = Start(source);
     }
 
     public T? Current
@@ -38,29 +38,29 @@ public sealed class InstallLoad<T> where T : class
         }
     }
 
-    public string Folder
+    public GameSource Source
     {
         get
         {
             lock (_lock)
-                return _folder;
+                return _source;
         }
     }
 
-    public void SetFolder(string folder)
+    public void SetSource(GameSource source)
     {
         lock (_lock)
         {
-            if (string.Equals(_folder, folder, StringComparison.OrdinalIgnoreCase))
+            if (_source.Same(source))
                 return;
-            _folder = folder;
-            _loading = Start(folder);
+            _source = source;
+            _loading = Start(source);
         }
     }
 
-    Task<T?> Start(string folder)
+    Task<T?> Start(GameSource source)
     {
-        var loading = Task.Run(() => _load(folder));
+        var loading = Task.Run(() => _load(source));
         loading.ContinueWith(done =>
         {
             if (done.Result is null)

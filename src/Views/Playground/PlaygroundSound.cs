@@ -23,17 +23,17 @@ public sealed class PlaygroundSound : IDisposable, IAudioSource
     }
 
     readonly Logger _log;
-    readonly string _folder;
+    readonly GameSource _source;
     readonly object _lock = new();
     readonly List<Voice> _voices = new();
     readonly ConcurrentDictionary<string, Lazy<short[]?>> _samples = new(StringComparer.Ordinal);
     readonly AudioOut _out;
     bool _closed;
 
-    public PlaygroundSound(Logger log, string folder)
+    public PlaygroundSound(Logger log, GameSource source)
     {
         _log = log;
-        _folder = folder;
+        _source = source;
         _out = new AudioOut(log, "Playground sound", why => $"Playground: Windows' audio output failed ({why}); the table stays silent until the next sound", this);
     }
 
@@ -75,10 +75,9 @@ public sealed class PlaygroundSound : IDisposable, IAudioSource
 
     short[]? Read(string name)
     {
-        var path = Path.Combine(_folder, "romfs", StreamFolder, name + ".bwav");
         try
         {
-            var sound = Bwav.Read(File.ReadAllBytes(path));
+            var sound = Bwav.Read(_source.Read(GameSource.Join(StreamFolder, name + ".bwav")));
             if (sound.Rate != Rate)
                 throw new InvalidDataException($"it runs at {sound.Rate} Hz, not {Rate}");
             var channel = sound.Channels[0];

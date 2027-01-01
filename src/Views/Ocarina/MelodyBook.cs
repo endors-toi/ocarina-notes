@@ -42,17 +42,16 @@ public static class MelodyBook
         return fairy is null && time is null ? null : false;
     }
 
-    public static IReadOnlyList<Melody> Read(string folder, MessageNames names, Logger log)
+    public static IReadOnlyList<Melody> Read(GameSource source, MessageNames names, Logger log)
     {
-        var path = Path.Combine(folder ?? "", "romfs", BookPath);
         object? root;
         try
         {
-            root = Byml.Read(File.ReadAllBytes(path));
+            root = Byml.Read(source.Read(BookPath));
         }
         catch (Exception e)
         {
-            log.Write($"Play Ocarina: the score book {path} is unreadable ({e.GetType().Name}: {e.Message}); no score book songs are shown");
+            log.Write($"Play Ocarina: the score book {source.At(BookPath)} is unreadable ({e.GetType().Name}: {e.Message}); no score book songs are shown");
             return Array.Empty<Melody>();
         }
         if (Byml.List(Byml.Map(root)?.GetValueOrDefault("MelodyScores")) is not { } scores)

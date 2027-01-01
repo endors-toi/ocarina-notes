@@ -242,12 +242,12 @@ public sealed partial class PlaygroundView : JournalPageView
             return;
         }
         Build();
-        _prompts = KitArt.Prompts(_studio.Folder, _log);
+        _prompts = KitArt.Prompts(_config.HasTriforce ? _config.Triforce : "", _log);
         var ui = SynchronizationContext.Current;
         Cast(_config.PlaygroundBanned ? ClerkCast.Gallery : ClerkCast.All[_random.Next(ClerkCast.All.Count)]);
         _log.Write($"Playground: {_cast.Who} is behind the counter");
         if (_cast.Temper)
-            ClerkAssets.LoadShutter(_studio.Folder, _log).ContinueWith(t => ui?.Post(_ =>
+            ClerkAssets.LoadShutter(_studio.Source, _log).ContinueWith(t => ui?.Post(_ =>
             {
                 if (IsDisposed)
                     t.Result?.Dispose();
@@ -255,11 +255,11 @@ public sealed partial class PlaygroundView : JournalPageView
                     _shutterArt = t.Result;
             }, null));
         foreach (var look in new[] { PlaygroundTable.Adult, PlaygroundTable.Giant })
-            ClerkAssets.LoadWallet(_studio.Folder, look, _log)
+            ClerkAssets.LoadWallet(_studio.Source, look, _log)
                 .ContinueWith(t => ui?.Post(_ => WalletReady(look, t.IsCompletedSuccessfully ? t.Result : null), null));
-        _sound = new PlaygroundSound(_log, _studio.Folder);
+        _sound = new PlaygroundSound(_log, _studio.Source);
         _sound.Preload(PlaygroundTable.CuccoSounds);
-        ClerkAssets.LoadCreature(_studio.Folder, CuccoRig.ModelFile, CuccoRig.Animations, "the cucco", _log)
+        ClerkAssets.LoadCreature(_studio.Source, CuccoRig.ModelFile, CuccoRig.Animations, "the cucco", _log)
             .ContinueWith(t => ui?.Post(_ => CuccoReady(t.IsCompletedSuccessfully ? t.Result : null), null));
     }
 
@@ -401,7 +401,7 @@ public sealed partial class PlaygroundView : JournalPageView
         _animator = null;
         _crown = Crown;
         var ui = SynchronizationContext.Current;
-        var load = ClerkAssets.Load(_studio.Folder, cast, _log);
+        var load = ClerkAssets.Load(_studio.Source, cast, _log);
         _clerkLoad = load;
         load.ContinueWith(t => ui?.Post(_ => ClerkReady(load, t.IsCompletedSuccessfully ? t.Result : null), null));
     }

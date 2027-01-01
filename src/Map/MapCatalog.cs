@@ -154,7 +154,7 @@ public sealed class MapCatalog
 
     readonly Logger _log;
     readonly object _lock = new();
-    readonly Dictionary<(string Folder, string Name), DecodedTexture> _icons = new();
+    readonly Dictionary<(string Source, string Name), DecodedTexture> _icons = new();
     readonly InstallLoad<MapCatalogData> _catalog;
 
     public event Action? Ready
@@ -163,19 +163,19 @@ public sealed class MapCatalog
         remove => _catalog.Ready -= value;
     }
 
-    public MapCatalog(Logger log, string folder)
+    public MapCatalog(Logger log, GameSource source)
     {
         _log = log;
-        _catalog = new(folder, Load, e => _log.Write($"Maps: showing the catalog failed: {e.GetType().Name}: {e.Message}"));
+        _catalog = new(source, Load, e => _log.Write($"Maps: showing the catalog failed: {e.GetType().Name}: {e.Message}"));
     }
 
     public MapCatalogData? Current => _catalog.Current;
 
-    public void SetFolder(string folder) => _catalog.SetFolder(folder);
+    public void SetSource(GameSource source) => _catalog.SetSource(source);
 
     public void Log(string message) => _log.Write(message);
 
-    public string GameFolder => _catalog.Folder;
+    public GameSource Source => _catalog.Source;
 
     public static string Token(long floorNum) => floorNum < 0 ? $"B{-floorNum}" : $"{floorNum + 1}F";
 
@@ -183,9 +183,9 @@ public sealed class MapCatalog
 
     public DecodedTexture ReadTexture(string folder, string name, bool log = true)
     {
-        var root = _catalog.Folder;
+        var source = _catalog.Source;
         var watch = Stopwatch.StartNew();
-        var texture = Bntx.Read(Zs.Read(Path.Combine(root, "romfs", folder, name + TextureSuffix)));
+        var texture = Bntx.Read(Zs.Read(source, GameSource.Join(folder, name + TextureSuffix)));
         var decoded = Bntx.Decode(texture);
         if (log || decoded.ErrorBlocks > 0)
             _log.Write($"Maps: {name} decoded in {watch.ElapsedMilliseconds} ms ({decoded.Width} × {decoded.Height}{(decoded.ErrorBlocks > 0 ? $", {decoded.ErrorBlocks} block(s) the decoder could not read, shown magenta" : "")})");
@@ -205,45 +205,40 @@ public sealed class MapCatalog
 
     public Dictionary<string, DecodedTexture> ReadIcons(IReadOnlyList<string> names)
     {
-        var root = _catalog.Folder;
+        var source = _catalog.Source;
         lock (_lock)
-            if (names.All(name => _icons.ContainsKey((root, name))))
-                return names.ToDictionary(name => name, name => _icons[(root, name)]);
+            if (names.All(name => _icons.ContainsKey((source.Id, name))))
+                return names.ToDictionary(name => name, name => _icons[(source.Id, name)]);
         var watch = Stopwatch.StartNew();
-        var pack = UiPack.Textures(Path.Combine(root, "romfs"), names);
+        var pack = UiPack.Textures(source, names);
         var icons = names.ToDictionary(name => name, name => Bntx.Decode(pack.Find(name)));
         lock (_lock)
             foreach (var (name, icon) in icons)
-                _icons[(root, name)] = icon;
+                _icons[(source.Id, name)] = icon;
         _log.Write($"Maps: {icons.Count} map icon(s) read from the game's UI in {watch.ElapsedMilliseconds} ms");
         return icons;
     }
 
-    MapCatalogData? Load(string folder)
+    MapCatalogData? Load(GameSource source)
     {
         try
         {
             var watch = Stopwatch.StartNew();
-            var romfs = Path.Combine(folder, "romfs");
-            if (string.IsNullOrEmpty(folder) || !Directory.Exists(romfs))
+            if (!source.Present)
             {
-                _log.Write($"Maps: {romfs} does not exist; the Map window shows no map");
+                _log.Write($"Maps: {source.Shown} not there; the Map window shows no map");
                 return null;
             }
-            var menu = Entries(Path.Combine(romfs, MenuPath), "MapMenuParamArray");
-            var capture = Entries(Path.Combine(romfs, CapturePath), "MapCaptureParamArray");
+            var menu = Entries(source, MenuPath, "MapMenuParamArray");
+            var capture = Entries(source, CapturePath, "MapCaptureParamArray");
             if (capture.Count < menu.Count)
                 throw new InvalidDataException($"{menu.Count} map entries but {capture.Count} captures");
             var files = new HashSet<string>(StringComparer.Ordinal);
             foreach (var sub in new[] { FieldFolder, DungeonFolder })
-            {
-                var dir = Path.Combine(romfs, sub);
-                if (Directory.Exists(dir))
-                    foreach (var file in Directory.EnumerateFiles(dir, "*" + TextureSuffix))
-                        files.Add(Path.GetFileName(file)[..^TextureSuffix.Length]);
-            }
-            var (bools, keys) = GameData(folder, romfs);
-            var placementDictionary = new Lazy<byte[]?>(() => Zs.Dictionary(folder, Zs.Placements));
+                foreach (var file in source.List(sub).Select(GameSource.NameOf).Where(n => n.EndsWith(TextureSuffix, StringComparison.OrdinalIgnoreCase)))
+                    files.Add(file[..^TextureSuffix.Length]);
+            var (bools, keys) = GameData(source);
+            var placementDictionary = new Lazy<byte[]?>(() => Zs.Dictionary(source, Zs.Placements));
             var stagesOf = menu.Select(StagesOf).ToList();
             int? EntryOf(string stage)
             {
@@ -292,20 +287,20 @@ public sealed class MapCatalog
                     Byml.Number(camera.GetValueOrDefault("Height")) ?? 1, ages, floors, Array.Empty<MapItem>());
                 var labels = new HashSet<string>(StringComparer.Ordinal);
                 locations.Add(labels);
-                var items = Items(romfs, placementDictionary, stages, bools, keys, stage => stageIndex[stage].Item2, labels);
+                var items = Items(source, placementDictionary, stages, bools, keys, stage => stageIndex[stage].Item2, labels);
                 if (dungeon)
                 {
-                    var masks = floors.Where(f => f.Mask is not null).ToDictionary(f => f.Token, f => Bntx.Read(Zs.Read(Path.Combine(romfs, DungeonFolder, f.Mask + TextureSuffix))));
+                    var masks = floors.Where(f => f.Mask is not null).ToDictionary(f => f.Token, f => Bntx.Read(Zs.Read(source, GameSource.Join(DungeonFolder, f.Mask + TextureSuffix))));
                     var decoded = masks.ToDictionary(m => m.Key, m => (m.Value.Width, m.Value.Height, Data: Bntx.Mask(m.Value)));
                     items = items.Select(item => item with { Floors = FloorsOf(area, item, decoded) }).ToList();
                     unknownFloors += items.Count(item => item.Floors is null);
                 }
                 areas.Add(area with { Items = items });
             }
-            var zones = Zones(romfs, areas, locations);
+            var zones = Zones(source, areas, locations);
             foreach (var stage in ListOnly)
                 areas.Add(new MapArea(areas.Count, stage, new[] { stage }, false, true, 0, 0, 1, new Dictionary<int, string>(), Array.Empty<MapFloor>(),
-                    Items(romfs, placementDictionary, new[] { stage }, bools, keys, _ => 0, new HashSet<string>(StringComparer.Ordinal))));
+                    Items(source, placementDictionary, new[] { stage }, bools, keys, _ => 0, new HashSet<string>(StringComparer.Ordinal))));
             for (var i = menu.Count; i < areas.Count; i++)
                 stageIndex.TryAdd(areas[i].Stages[0], (i, 0));
 
@@ -339,8 +334,8 @@ public sealed class MapCatalog
         }
     }
 
-    static List<IReadOnlyDictionary<string, object?>> Entries(string path, string key) =>
-        (Byml.List(Byml.Map(Byml.Read(File.ReadAllBytes(path)))?.GetValueOrDefault(key)) ?? throw new InvalidDataException($"{Path.GetFileName(path)} has no {key}"))
+    static List<IReadOnlyDictionary<string, object?>> Entries(GameSource source, string path, string key) =>
+        (Byml.List(Byml.Map(Byml.Read(source.Read(path)))?.GetValueOrDefault(key)) ?? throw new InvalidDataException($"{Path.GetFileName(path)} has no {key}"))
             .Select(e => Byml.Map(e) ?? new Dictionary<string, object?>())
             .ToList();
 
@@ -365,10 +360,10 @@ public sealed class MapCatalog
         return files.Where(f => pattern.IsMatch(f)).Order(StringComparer.Ordinal).FirstOrDefault();
     }
 
-    static (HashSet<uint> Bools, HashSet<ulong> Keys) GameData(string folder, string romfs)
+    static (HashSet<uint> Bools, HashSet<ulong> Keys) GameData(GameSource source)
     {
-        using var decompressor = Zs.Reader(folder, Zs.Common);
-        var root = Byml.Map(Byml.Read(decompressor.Unwrap(File.ReadAllBytes(Path.Combine(romfs, GameDataPath))).ToArray()));
+        using var decompressor = Zs.Reader(source, Zs.Common);
+        var root = Byml.Map(Byml.Read(decompressor.Unwrap(source.Read(GameDataPath)).ToArray()));
         var data = Byml.Map(root?.GetValueOrDefault("Data")) ?? throw new InvalidDataException("the GameData table has no Data");
         var bools = new HashSet<uint>();
         foreach (var entry in Byml.List(data.GetValueOrDefault("Bool")) ?? Array.Empty<object?>())
@@ -390,7 +385,7 @@ public sealed class MapCatalog
         _ => null
     };
 
-    static Dictionary<string, IReadOnlyList<(int Area, ZoneArt Art)>> Zones(string romfs, List<MapArea> areas, List<HashSet<string>> locations)
+    static Dictionary<string, IReadOnlyList<(int Area, ZoneArt Art)>> Zones(GameSource source, List<MapArea> areas, List<HashSet<string>> locations)
     {
         var zones = new Dictionary<string, IReadOnlyList<(int Area, ZoneArt Art)>>(StringComparer.Ordinal);
         for (var host = 0; host < locations.Count; host++)
@@ -400,7 +395,7 @@ public sealed class MapCatalog
             var inside = new List<(int Area, ZoneArt Art)>();
             foreach (var zone in areas.Where(a => a.Index != host && !a.IsDungeon && a.Ages.Count > 0 && locations[host].Contains(a.Label)).ToList())
             {
-                var art = ZoneArtOf(romfs, zone.Ages[zone.Ages.Keys.Min()]);
+                var art = ZoneArtOf(source, zone.Ages[zone.Ages.Keys.Min()]);
                 var moved = areas[host].Items.Where(item => art.Covers(zone, item.X, item.Z)).ToList();
                 areas[host] = areas[host] with { Items = areas[host].Items.Except(moved).ToList() };
                 areas[zone.Index] = areas[zone.Index] with { Items = areas[zone.Index].Items.Concat(moved).ToList() };
@@ -413,9 +408,9 @@ public sealed class MapCatalog
         return zones;
     }
 
-    static ZoneArt ZoneArtOf(string romfs, string texture)
+    static ZoneArt ZoneArtOf(GameSource source, string texture)
     {
-        var decoded = Bntx.Decode(Bntx.Read(Zs.Read(Path.Combine(romfs, FieldFolder, texture + TextureSuffix))));
+        var decoded = Bntx.Decode(Bntx.Read(Zs.Read(source, GameSource.Join(FieldFolder, texture + TextureSuffix))));
         var columns = (decoded.Width + ZoneStep - 1) / ZoneStep;
         var rows = (decoded.Height + ZoneStep - 1) / ZoneStep;
         var drawn = new bool[columns * rows];
@@ -428,7 +423,7 @@ public sealed class MapCatalog
         return new ZoneArt(decoded.Width, decoded.Height, ZoneStep, drawn);
     }
 
-    static List<MapItem> Items(string romfs, Lazy<byte[]?> dictionary, IReadOnlyList<string> stages, HashSet<uint> bools, HashSet<ulong> keys, Func<string, int> ageOf, HashSet<string> locations)
+    static List<MapItem> Items(GameSource source, Lazy<byte[]?> dictionary, IReadOnlyList<string> stages, HashSet<uint> bools, HashSet<ulong> keys, Func<string, int> ageOf, HashSet<string> locations)
     {
         var items = new Dictionary<ulong, MapItem>();
         var stones = new HashSet<string>(StringComparer.Ordinal);
@@ -440,7 +435,7 @@ public sealed class MapCatalog
         var heldAt = new Dictionary<ulong, (double X, double Z)>();
         var heights = new Dictionary<ulong, double>();
         var placedByGame = new HashSet<ulong>();
-        var scenes = stages.Select(stage => (Stage: stage, Actors: SceneData.Actors(romfs, dictionary, stage).ToList())).ToList();
+        var scenes = stages.Select(stage => (Stage: stage, Actors: SceneData.Actors(source, dictionary, stage).ToList())).ToList();
         var placed = new Dictionary<ulong, IReadOnlyDictionary<string, object?>>();
         foreach (var (stage, actors) in scenes)
             foreach (var actor in actors)

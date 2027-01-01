@@ -15,14 +15,14 @@ public static class Zs
         return plain.Unwrap(frame).ToArray();
     }
 
-    public static byte[] Read(string path) => Plain(File.ReadAllBytes(path));
+    public static byte[] Read(GameSource source, string path) => Plain(source.Read(path));
 
-    static string PackPath(string folder) => Path.Combine(folder, "romfs", "Pack", "ZsDic.pack.zs");
+    const string PackPath = "Pack/ZsDic.pack.zs";
 
-    public static Dictionary<string, byte[]> Pack(string folder) => Sarc.Map(Read(PackPath(folder)));
+    public static Dictionary<string, byte[]> Pack(GameSource source) => Sarc.Map(Read(source, PackPath));
 
-    public static byte[]? Dictionary(string folder, string name) =>
-        File.Exists(PackPath(folder)) ? Pack(folder).GetValueOrDefault(name) : null;
+    public static byte[]? Dictionary(GameSource source, string name) =>
+        source.Has(PackPath) ? Pack(source).GetValueOrDefault(name) : null;
 
     public static Decompressor With(byte[] dictionary)
     {
@@ -39,20 +39,20 @@ public static class Zs
         }
     }
 
-    public static Decompressor Reader(string folder, string name) =>
-        With(Dictionary(folder, name) ?? throw new InvalidDataException($"ZsDic.pack.zs holds no {name}"));
+    public static Decompressor Reader(GameSource source, string name) =>
+        With(Dictionary(source, name) ?? throw new InvalidDataException($"ZsDic.pack.zs holds no {name}"));
 
-    public static byte[]? Unwrap(string game, byte[] raw)
+    public static byte[]? Unwrap(GameSource source, byte[] raw)
     {
         if (raw.Length < 4 || BitConverter.ToUInt32(raw, 0) != 0xFD2FB528)
             return raw;
         byte[][] dictionaries;
         lock (Dictionaries)
         {
-            if (!Dictionaries.TryGetValue(game, out dictionaries!))
+            if (!Dictionaries.TryGetValue(source.Id, out dictionaries!))
             {
-                dictionaries = File.Exists(PackPath(game)) ? Pack(game).Values.ToArray() : Array.Empty<byte[]>();
-                Dictionaries[game] = dictionaries;
+                dictionaries = source.Has(PackPath) ? Pack(source).Values.ToArray() : Array.Empty<byte[]>();
+                Dictionaries[source.Id] = dictionaries;
             }
         }
         foreach (var dictionary in new byte[]?[] { null }.Concat(dictionaries))

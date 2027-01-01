@@ -137,7 +137,7 @@ public sealed class BgmPlayer
     sealed record Event(long At, long Order, EventKind Kind, Activation? Activation, int Node, BgmParam? Param);
 
     readonly BgmPiece _piece;
-    readonly string _folder;
+    readonly GameSource _source;
     readonly Logger _log;
     readonly Random _random;
     readonly object _lock = new();
@@ -163,7 +163,7 @@ public sealed class BgmPlayer
     public BgmPlayer(BgmPiece piece, BgmScore score, int seed, Logger log)
     {
         _piece = piece;
-        _folder = score.Folder;
+        _source = score.Source;
         _log = log;
         _random = new Random(seed);
         _globals = score.Globals.Select(g => g.Initial).ToArray();
@@ -232,7 +232,7 @@ public sealed class BgmPlayer
 
     public bool Reads(int global) => _piece.Reads(new[] { global });
 
-    string StreamPath(string key) => Path.Combine(_folder, "romfs", BgmGraph.Streams, key + ".bwav");
+    static string StreamPath(string key) => GameSource.Join(BgmGraph.Streams, key + ".bwav");
 
     void Report(string key, Exception e)
     {
@@ -852,7 +852,7 @@ public sealed class BgmPlayer
             short[]? right = null;
             try
             {
-                var sound = Bwav.Read(File.ReadAllBytes(StreamPath(key)));
+                var sound = Bwav.Read(_source.Read(StreamPath(key)));
                 if (sound.Rate != Rate)
                     throw new InvalidDataException($"it runs at {sound.Rate} Hz, not {Rate}");
                 var length = sound.Length;

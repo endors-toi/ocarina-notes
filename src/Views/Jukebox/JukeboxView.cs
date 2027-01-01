@@ -123,11 +123,11 @@ public sealed class JukeboxView : JournalPageView
 
     void ReadSunSong()
     {
-        var folder = _config.GameFolder;
-        if (folder == _bookFolder)
+        var source = _config.Files;
+        if (source.Id == _bookFolder)
             return;
-        _bookFolder = folder;
-        Task.Run(() => MelodyBook.Read(folder, _names, _log).FirstOrDefault(m => m.ItemId == JukeboxLive.SunSongItem)?.Icon ?? -1).ContinueWith(read =>
+        _bookFolder = source.Id;
+        Task.Run(() => MelodyBook.Read(source, _names, _log).FirstOrDefault(m => m.ItemId == JukeboxLive.SunSongItem)?.Icon ?? -1).ContinueWith(read =>
         {
             if (!read.IsCompletedSuccessfully || IsDisposed || !IsHandleCreated)
                 return;

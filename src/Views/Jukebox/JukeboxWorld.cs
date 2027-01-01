@@ -76,7 +76,7 @@ sealed class JukeboxWorld : Control
         if (_art is not null || _loading || _maps.Current is null)
             return;
         _loading = true;
-        var romfs = Path.Combine(_maps.GameFolder, "romfs");
+        var source = _maps.Source;
         Task.Run(() =>
         {
             Bitmap? art = null;
@@ -84,7 +84,7 @@ sealed class JukeboxWorld : Control
             var watch = System.Diagnostics.Stopwatch.StartNew();
             try
             {
-                var decoded = Bntx.Decode(UiPack.Textures(romfs, new[] { Art }).Find(Art));
+                var decoded = Bntx.Decode(UiPack.Textures(source, new[] { Art }).Find(Art));
                 art = Scaled(decoded);
                 _log.Write($"Jukebox: the world map read in {watch.ElapsedMilliseconds} ms ({decoded.Width} × {decoded.Height}, shown at {ArtWidth} × {ArtHeight})");
             }

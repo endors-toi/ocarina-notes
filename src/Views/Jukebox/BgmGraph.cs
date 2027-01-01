@@ -110,7 +110,7 @@ public sealed record BgmLayer(string Name, IReadOnlyList<BgmLayerFade> Suspend, 
     public BgmLayerFade? ResumeAfter(string layer) => Resume.FirstOrDefault(s => s.Target == layer);
 }
 
-public sealed record BgmScore(IReadOnlyDictionary<string, BgmPiece> Pieces, IReadOnlyList<BgmLocal> Globals, string Folder,
+public sealed record BgmScore(IReadOnlyDictionary<string, BgmPiece> Pieces, IReadOnlyList<BgmLocal> Globals, GameSource Source,
     IReadOnlyDictionary<string, BwavInfo?> Headers, IReadOnlyDictionary<string, BgmLayer> Layers, IReadOnlyDictionary<string, string> LayerOf)
 {
     public BwavInfo? Header(string key) => Headers.TryGetValue(key, out var info) ? info : null;
@@ -130,29 +130,28 @@ public sealed class BgmGraph
         remove => _score.Ready -= value;
     }
 
-    public BgmGraph(Logger log, string folder)
+    public BgmGraph(Logger log, GameSource source)
     {
         _log = log;
-        _score = new(folder, Load, e => _log.Write($"Jukebox: showing the score failed: {e.GetType().Name}: {e.Message}"));
+        _score = new(source, Load, e => _log.Write($"Jukebox: showing the score failed: {e.GetType().Name}: {e.Message}"));
     }
 
     public BgmScore? Current => _score.Current;
 
-    public void SetFolder(string folder) => _score.SetFolder(folder);
+    public void SetSource(GameSource source) => _score.SetSource(source);
 
-    BgmScore? Load(string folder)
+    BgmScore? Load(GameSource source)
     {
         try
         {
             var watch = Stopwatch.StartNew();
-            var file = System.IO.Path.Combine(folder, "romfs", Path);
-            if (string.IsNullOrEmpty(folder) || !File.Exists(file))
+            if (!source.Has(Path))
             {
-                _log.Write($"Jukebox: {file} does not exist; the Jukebox has no score");
+                _log.Write($"Jukebox: {source.At(Path)} does not exist; the Jukebox has no score");
                 return null;
             }
-            using var decompressor = Zs.Reader(folder, Zs.Common);
-            var root = Byml.Map(Byml.Read(decompressor.Unwrap(File.ReadAllBytes(file)).ToArray())) ?? throw new InvalidDataException("the score is not a map");
+            using var decompressor = Zs.Reader(source, Zs.Common);
+            var root = Byml.Map(Byml.Read(decompressor.Unwrap(source.Read(Path)).ToArray())) ?? throw new InvalidDataException("the score is not a map");
             var globals = (Byml.List(root.GetValueOrDefault("GlobalProperty")) ?? Array.Empty<object?>()).Select(Property).ToList();
             var pieces = new Dictionary<string, BgmPiece>(StringComparer.Ordinal);
             var failed = 0;
@@ -174,10 +173,10 @@ public sealed class BgmGraph
                     layers[name] = Layer(name, layer);
             var layerOf = new Dictionary<string, string>(StringComparer.Ordinal);
             Hierarchy(Byml.List(root.GetValueOrDefault("Hierarchy")), null, layerOf);
-            var headers = Headers(folder);
+            var headers = Headers(source);
             _log.Write($"Jukebox: the score holds {pieces.Count} piece(s){(failed > 0 ? $", {failed} left out" : "")}, {layers.Count} layer rule(s) and {headers.Count(h => h.Value is not null)} stream header(s), read in {watch.ElapsedMilliseconds} ms");
             MemoryTrim.Soon();
-            return new BgmScore(pieces, globals, folder, headers, layers, layerOf);
+            return new BgmScore(pieces, globals, source, headers, layers, layerOf);
         }
         catch (Exception e)
         {
@@ -186,19 +185,16 @@ public sealed class BgmGraph
         }
     }
 
-    Dictionary<string, BwavInfo?> Headers(string folder)
+    Dictionary<string, BwavInfo?> Headers(GameSource source)
     {
         var headers = new Dictionary<string, BwavInfo?>(StringComparer.Ordinal);
-        var directory = System.IO.Path.Combine(folder, "romfs", Streams);
-        if (!Directory.Exists(directory))
-            return headers;
         var head = new byte[Bwav.HeadBytes];
-        foreach (var file in Directory.EnumerateFiles(directory, "BGM_*.bwav"))
+        foreach (var file in source.List(Streams).Where(f => GameSource.NameOf(f) is var n && n.StartsWith("BGM_", StringComparison.Ordinal) && n.EndsWith(".bwav", StringComparison.Ordinal)))
         {
             var key = System.IO.Path.GetFileNameWithoutExtension(file);
             try
             {
-                using var stream = File.OpenRead(file);
+                using var stream = source.Open(file);
                 stream.ReadExactly(head);
                 headers[key] = Bwav.Info(head);
             }

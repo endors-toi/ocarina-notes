@@ -25,6 +25,8 @@ public sealed record SeedMeta(string? Seed, string? Settings, string? Preset, st
 
 public sealed record ModFolder(string Name, string Path, ModState State, string? Title, string? Author, ModVerdict Verdict, string? Why, SeedMeta? Seed)
 {
+    public string? Id { get; init; }
+
     public string Shown => Title is { Length: > 0 } title ? title : Name.TrimStart('-', '_', '~');
 }
 
@@ -49,21 +51,27 @@ public sealed class ModCatalog
     };
     static readonly Regex SeedToml = new("description\\s*=\\s*\"OOTRR randomizer seed", RegexOptions.CultureInvariant);
 
+    static readonly Regex ModId = new("^\\s*id\\s*=\\s*[\"']([^\"']+)[\"']", RegexOptions.CultureInvariant);
+
     readonly Logger _log;
+    readonly Func<IReadOnlyList<string>> _roots;
     readonly Func<string> _game;
+    readonly Func<GameSource> _source;
     readonly Func<IReadOnlyList<string>> _extra;
     readonly object _lock = new();
     readonly Dictionary<string, (long Stamp, int Count, ModVerdict Verdict, string? Why)> _verdicts = new(StringComparer.OrdinalIgnoreCase);
     readonly Dictionary<string, (DateTime Made, SeedFacts Facts)> _facts = new(StringComparer.OrdinalIgnoreCase);
     string? _told;
     bool _loaded;
-    (string Folder, IReadOnlyDictionary<ulong, string?> Chests)? _vanilla;
-    (string Folder, IReadOnlySet<uint> Hashes)? _vanillaRows;
+    (string Source, IReadOnlyDictionary<ulong, string?> Chests)? _vanilla;
+    (string Source, IReadOnlySet<uint> Hashes)? _vanillaRows;
 
-    public ModCatalog(Logger log, Func<string> game, Func<IReadOnlyList<string>> extra)
+    public ModCatalog(Logger log, Func<string> game, Func<IReadOnlyList<string>> roots, Func<GameSource> source, Func<IReadOnlyList<string>> extra)
     {
         _log = log;
         _game = game;
+        _roots = roots;
+        _source = source;
         _extra = extra;
     }
 
@@ -74,8 +82,7 @@ public sealed class ModCatalog
         LoadCache();
         var found = new List<ModFolder>();
         var roots = new List<string>();
-        if (_game() is { Length: > 0 } game)
-            roots.Add(System.IO.Path.Combine(game, TabMod.ModsFolder));
+        roots.AddRange(_roots());
         roots.AddRange(_extra().Where(r => !string.IsNullOrWhiteSpace(r)));
         foreach (var root in roots.Distinct(StringComparer.OrdinalIgnoreCase))
         {
@@ -134,7 +141,23 @@ public sealed class ModCatalog
         }
     }
 
-    ModFolder? Describe(string folder, string name, ModState state)
+    ModFolder? Describe(string folder, string name, ModState state) =>
+        Read(folder, name, state) is { } mod ? mod with { Id = IdOf(folder) } : null;
+
+    static string? IdOf(string folder)
+    {
+        try
+        {
+            var path = System.IO.Path.Combine(folder, "mod.toml");
+            return File.Exists(path) && ModId.Match(File.ReadLines(path).TakeWhile(l => !l.TrimStart().StartsWith('[')).FirstOrDefault(l => ModId.IsMatch(l)) ?? "") is { Success: true } id ? id.Groups[1].Value : null;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    ModFolder? Read(string folder, string name, ModState state)
     {
         var seed = SeedOf(folder);
         var isMod = seed is not null || new[] { "romfs", "exefs", "cheats" }.Any(d => Directory.Exists(System.IO.Path.Combine(folder, d)));
@@ -304,10 +327,9 @@ public sealed class ModCatalog
     {
         try
         {
-            var game = _game();
-            var mine = Sarc.Map(Zs.Unwrap(game, File.ReadAllBytes(file)) ?? throw new InvalidDataException("not readable"));
-            var install = System.IO.Path.Combine(game, "romfs", inRomfs.Replace('/', System.IO.Path.DirectorySeparatorChar));
-            var theirs = File.Exists(install) && Zs.Unwrap(game, File.ReadAllBytes(install)) is { } plain ? Sarc.Map(plain) : new Dictionary<string, byte[]>();
+            var source = _source();
+            var mine = Sarc.Map(Zs.Unwrap(_source(), File.ReadAllBytes(file)) ?? throw new InvalidDataException("not readable"));
+            var theirs = source.Has(inRomfs) && Zs.Unwrap(source, source.Read(inRomfs)) is { } plain ? Sarc.Map(plain) : new Dictionary<string, byte[]>();
             foreach (var (entry, bytes) in mine)
             {
                 if (theirs.TryGetValue(entry, out var same) && same.AsSpan().SequenceEqual(bytes))
@@ -326,27 +348,27 @@ public sealed class ModCatalog
 
     public IReadOnlyDictionary<ulong, string?> VanillaChests()
     {
-        var game = _game();
+        var source = _source();
         lock (_lock)
-            if (_vanilla is { } known && known.Folder == game)
+            if (_vanilla is { } known && known.Source == source.Id)
                 return known.Chests;
         var chests = new Dictionary<ulong, string?>();
-        foreach (var (key, item, _) in Chests(game, System.IO.Path.Combine(game, "romfs")))
+        foreach (var (key, item, _) in Chests(source))
             chests.TryAdd(key, item);
         lock (_lock)
-            _vanilla = (game, chests);
+            _vanilla = (source.Id, chests);
         return chests;
     }
 
     public IReadOnlySet<uint> VanillaRows()
     {
-        var game = _game();
+        var source = _source();
         lock (_lock)
-            if (_vanillaRows is { } known && known.Folder == game)
+            if (_vanillaRows is { } known && known.Source == source.Id)
                 return known.Hashes;
-        var rows = TableRows(game, System.IO.Path.Combine(game, "romfs", TablePath.Replace('/', System.IO.Path.DirectorySeparatorChar)), false);
+        var rows = TableRows(source.Read(TablePath), false);
         lock (_lock)
-            _vanillaRows = (game, rows);
+            _vanillaRows = (source.Id, rows);
         return rows;
     }
 
@@ -357,17 +379,16 @@ public sealed class ModCatalog
         lock (_lock)
             if (_facts.TryGetValue(mod.Path, out var known) && known.Made == seed.Made)
                 return known.Facts;
-        var game = _game();
         try
         {
             var romfs = System.IO.Path.Combine(mod.Path, "romfs");
             var table = System.IO.Path.Combine(romfs, TablePath.Replace('/', System.IO.Path.DirectorySeparatorChar));
             var vanillaRows = VanillaRows();
-            var rows = File.Exists(table) ? TableRows(game, table, true).Where(h => !vanillaRows.Contains(h)).ToHashSet() : new HashSet<uint>();
+            var rows = File.Exists(table) ? TableRows(File.ReadAllBytes(table), true).Where(h => !vanillaRows.Contains(h)).ToHashSet() : new HashSet<uint>();
             var vanilla = VanillaChests();
             var changes = new List<ChestChange>();
             var seen = new HashSet<ulong>();
-            foreach (var (key, item, progressive) in Chests(game, romfs))
+            foreach (var (key, item, progressive) in Chests(new FolderFiles(romfs)))
             {
                 if (!seen.Add(key) || !vanilla.TryGetValue(key, out var was) || was == item)
                     continue;
@@ -394,7 +415,7 @@ public sealed class ModCatalog
         try
         {
             var vanilla = VanillaRows();
-            return TableRows(_game(), table, true).Where(h => !vanilla.Contains(h)).ToHashSet();
+            return TableRows(File.ReadAllBytes(table), true).Where(h => !vanilla.Contains(h)).ToHashSet();
         }
         catch (Exception e) when (e is IOException or InvalidDataException)
         {
@@ -402,9 +423,9 @@ public sealed class ModCatalog
         }
     }
 
-    static HashSet<uint> TableRows(string game, string path, bool savedOnly)
+    HashSet<uint> TableRows(byte[] raw, bool savedOnly)
     {
-        var plain = Zs.Unwrap(game, File.ReadAllBytes(path)) ?? throw new InvalidDataException("the GameData table does not unwrap");
+        var plain = Zs.Unwrap(_source(), raw) ?? throw new InvalidDataException("the GameData table does not unwrap");
         var data = Byml.Map(Byml.Map(Byml.Read(plain))?.GetValueOrDefault("Data")) ?? throw new InvalidDataException("the GameData table has no Data");
         var rows = new HashSet<uint>();
         foreach (var (kind, list) in data)
@@ -424,14 +445,11 @@ public sealed class ModCatalog
         return rows;
     }
 
-    static IEnumerable<(ulong Key, string? Item, bool Progressive)> Chests(string game, string romfs)
+    IEnumerable<(ulong Key, string? Item, bool Progressive)> Chests(GameSource within)
     {
-        var banc = System.IO.Path.Combine(romfs, "Banc");
-        if (!Directory.Exists(banc))
-            yield break;
-        foreach (var file in Directory.EnumerateFiles(banc, "*.bcett.byml.zs", SearchOption.AllDirectories).Order(StringComparer.OrdinalIgnoreCase))
+        foreach (var file in within.List("Banc", true).Where(f => f.EndsWith(".bcett.byml.zs", StringComparison.OrdinalIgnoreCase)).Order(StringComparer.OrdinalIgnoreCase))
         {
-            if (Zs.Unwrap(game, File.ReadAllBytes(file)) is not { } plain)
+            if (Zs.Unwrap(_source(), within.Read(file)) is not { } plain)
                 continue;
             foreach (var actor in Byml.List(Byml.Map(Byml.Read(plain))?.GetValueOrDefault("Actors")) ?? Array.Empty<object?>())
             {

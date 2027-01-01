@@ -25,20 +25,20 @@ public static class UiPack
     const int FirstHead = 1 << 20;
     const int Chunk = 1 << 20;
 
-    public static IReadOnlyList<string> Names(string romfs)
+    public static IReadOnlyList<string> Names(GameSource source)
     {
-        using var file = File.OpenRead(Path.Combine(romfs, Common));
+        using var file = source.Open(Common);
         using var stream = new DecompressionStream(file);
         return Parse(stream, table => Bntx.Infos(table).Select(at => Bntx.NameOf(table, at)).ToList(), out _);
     }
 
-    public static PackTextures Textures(string romfs, IEnumerable<string> names)
+    public static PackTextures Textures(GameSource source, IEnumerable<string> names)
     {
         var wanted = names.ToHashSet(StringComparer.Ordinal);
         var found = new Dictionary<string, BntxTexture>(StringComparer.Ordinal);
         if (wanted.Count == 0)
             return new PackTextures(found, new Dictionary<string, string>());
-        using var file = File.OpenRead(Path.Combine(romfs, Common));
+        using var file = source.Open(Common);
         using var stream = new DecompressionStream(file);
         var (entries, failed) = Parse(stream, table => Locate(table, wanted), out var head);
         long position = head.Length;

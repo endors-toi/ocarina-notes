@@ -77,26 +77,28 @@ public sealed class MessageNames
     readonly Logger _log;
     readonly IReadOnlyList<(string File, string Label)> _lines;
     readonly object _lock = new();
-    string _folder;
+    readonly Func<string?> _language;
+    GameSource _source;
     Lazy<Task<Loaded>> _names;
     string _code = Fallback;
 
-    public MessageNames(Logger log, string folder, IEnumerable<(string File, string Label)> lines)
+    public MessageNames(Logger log, GameSource source, Func<string?> language, IEnumerable<(string File, string Label)> lines)
     {
         _log = log;
         _lines = lines.ToList();
-        _folder = folder;
-        _names = Start(folder);
+        _language = language;
+        _source = source;
+        _names = Start(source);
     }
 
-    public void SetFolder(string folder)
+    public void SetSource(GameSource source)
     {
         lock (_lock)
         {
-            if (string.Equals(_folder, folder, StringComparison.OrdinalIgnoreCase))
+            if (_source.Same(source))
                 return;
-            _folder = folder;
-            _names = Start(folder);
+            _source = source;
+            _names = Start(source);
         }
     }
 
@@ -175,33 +177,30 @@ public sealed class MessageNames
         return names.Value.GetAwaiter().GetResult();
     }
 
-    Lazy<Task<Loaded>> Start(string folder) => new(() => Task.Run(() => Load(folder)));
+    Lazy<Task<Loaded>> Start(GameSource source) => new(() => Task.Run(() => Load(source)));
 
-    Loaded Load(string folder)
+    Loaded Load(GameSource source)
     {
         _code = Fallback;
         try
         {
-            if (string.IsNullOrEmpty(folder) || !Directory.Exists(folder))
-                return Fail($"the game folder {Quote(folder)} does not exist");
-            var romfs = Path.Combine(folder, "romfs");
-            if (!Directory.Exists(romfs))
-                return Fail($"{romfs} does not exist");
-            var code = Language(folder);
+            if (!source.Present)
+                return Fail($"{source.Shown} not there");
+            var code = Language();
             _code = code;
-            var mals = Path.Combine(romfs, "Mals", $"{code}.Product.110.sarc.zs");
-            if (!File.Exists(mals))
-                return Fail($"{mals} does not exist");
-            var pack = Zs.Pack(folder);
+            var mals = $"Mals/{code}.Product.110.sarc.zs";
+            if (!source.Has(mals))
+                return Fail($"{source.At(mals)} does not exist");
+            var pack = Zs.Pack(source);
             if (!pack.TryGetValue(Zs.Common, out var dictionary))
                 return Fail($"ZsDic.pack.zs holds no {Zs.Common}");
             using var decompressor = Zs.With(dictionary);
-            var messages = Sarc.Map(decompressor.Unwrap(File.ReadAllBytes(mals)).ToArray());
+            var messages = Sarc.Map(decompressor.Unwrap(source.Read(mals)).ToArray());
             var names = new Dictionary<string, string>(StringComparer.Ordinal);
             foreach (var file in Files)
             {
                 if (!messages.TryGetValue(file, out var msbt))
-                    return Fail($"{Path.GetFileName(mals)} holds no {file}");
+                    return Fail($"{GameSource.NameOf(mals)} holds no {file}");
                 foreach (var (label, text) in Msbt(msbt))
                     if (label.EndsWith(NameSuffix, StringComparison.Ordinal))
                         names.TryAdd(label[..^NameSuffix.Length], text);
@@ -212,12 +211,12 @@ public sealed class MessageNames
                     if (label.Length > 0 && text.Length > 0)
                         nicknames.TryAdd(label, text);
             else
-                _log.Write($"Names: {Path.GetFileName(mals)} holds no {NicknameFile}; actors without a name show their id");
+                _log.Write($"Names: {GameSource.NameOf(mals)} holds no {NicknameFile}; actors without a name show their id");
             var places = new List<(string, string)>();
             if (messages.TryGetValue(Places, out var located))
                 places.AddRange(Msbt(located).Where(p => p.label.Length > 0 && p.text.Length > 0));
             else
-                _log.Write($"Names: {Path.GetFileName(mals)} holds no {Places}; places show raw ids");
+                _log.Write($"Names: {GameSource.NameOf(mals)} holds no {Places}; places show raw ids");
             var floors = new Dictionary<string, string>(StringComparer.Ordinal);
             if (messages.TryGetValue(MapMenu, out var menu))
             {
@@ -226,7 +225,7 @@ public sealed class MessageNames
                         floors.TryAdd(label, text);
             }
             else
-                _log.Write($"Names: {Path.GetFileName(mals)} holds no {MapMenu}; floors show raw numbers");
+                _log.Write($"Names: {GameSource.NameOf(mals)} holds no {MapMenu}; floors show raw numbers");
             var locations = new Dictionary<string, string>(StringComparer.Ordinal);
             foreach (var (label, text) in places)
                 locations.TryAdd(label, text);
@@ -235,13 +234,13 @@ public sealed class MessageNames
                 if (file.StartsWith(QuestPrefix, StringComparison.Ordinal) && file.EndsWith(QuestSuffix, StringComparison.Ordinal))
                     quests[file[QuestPrefix.Length..^QuestSuffix.Length]] = Quest(msbt);
             if (quests.Count == 0)
-                _log.Write($"Names: {Path.GetFileName(mals)} holds no {QuestPrefix}*{QuestSuffix}; quests show raw ids");
+                _log.Write($"Names: {GameSource.NameOf(mals)} holds no {QuestPrefix}*{QuestSuffix}; quests show raw ids");
             var questMenu = new Dictionary<string, string>(StringComparer.Ordinal);
             if (messages.TryGetValue(QuestMenu, out var challenge))
                 foreach (var (label, text) in Msbt(challenge))
                     questMenu.TryAdd(label, text);
             else
-                _log.Write($"Names: {Path.GetFileName(mals)} holds no {QuestMenu}; the quest menu's words are the companion's own");
+                _log.Write($"Names: {GameSource.NameOf(mals)} holds no {QuestMenu}; the quest menu's words are the companion's own");
             var songs = new List<string>();
             var ocarinaWords = new Dictionary<string, string>(StringComparer.Ordinal);
             if (messages.TryGetValue(OcarinaMenu, out var ocarina))
@@ -252,12 +251,12 @@ public sealed class MessageNames
                     songs.Add(title);
             }
             else
-                _log.Write($"Names: {Path.GetFileName(mals)} holds no {OcarinaMenu}; songs keep the score book's order unpaired");
+                _log.Write($"Names: {GameSource.NameOf(mals)} holds no {OcarinaMenu}; songs keep the score book's order unpaired");
             string? played = null;
             if (messages.TryGetValue(OcarinaEvent, out var ocarinaEvent))
                 played = Msbt(ocarinaEvent, true).Where(p => p.label == PlayedLabel).Select(p => p.text).FirstOrDefault(t => t.Contains(Value));
             if (played is null)
-                _log.Write($"Names: {Path.GetFileName(mals)} holds no {OcarinaEvent} {PlayedLabel} naming a song; a recognized song is announced in the companion's words");
+                _log.Write($"Names: {GameSource.NameOf(mals)} holds no {OcarinaEvent} {PlayedLabel} naming a song; a recognized song is announced in the companion's words");
             var clerks = new Dictionary<(string, string), string>();
             var events = new Dictionary<string, IReadOnlyList<(string label, string text)>>(StringComparer.Ordinal);
             foreach (var (file, label) in _lines)
@@ -266,11 +265,11 @@ public sealed class MessageNames
                     events[file] = lines = messages.TryGetValue(file, out var msbt) ? Msbt(msbt).ToList() : Array.Empty<(string, string)>();
                 var text = lines.Where(p => p.label == label).Select(p => System.Text.RegularExpressions.Regex.Replace(string.Join(' ', p.text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)), @"(?<=[.!?…])(?=[A-Za-z])", " ")).FirstOrDefault(t => t.Length > 0);
                 if (text is null)
-                    _log.Write($"Names: {Path.GetFileName(mals)} holds no {file} {label}; the clerk says it in the companion's words");
+                    _log.Write($"Names: {GameSource.NameOf(mals)} holds no {file} {label}; the clerk says it in the companion's words");
                 else
                     clerks[(file, label)] = text;
             }
-            _log.Write($"Names: {names.Count} display names, {places.Count} place names, {floors.Count} floor names, {quests.Count} quests and {songs.Count} song titles read from {Path.GetFileName(mals)}");
+            _log.Write($"Names: {names.Count} display names, {places.Count} place names, {floors.Count} floor names, {quests.Count} quests and {songs.Count} song titles read from {GameSource.NameOf(mals)}");
             return new Loaded(names, nicknames, places, locations, floors, quests, questMenu, songs, ocarinaWords, played, clerks);
         }
         catch (Exception e)
@@ -279,22 +278,16 @@ public sealed class MessageNames
         }
     }
 
-    string Language(string folder)
+    string Language()
     {
-        var path = Path.Combine(folder, "language.txt");
-        string? line = null;
-        try
+        if (_language() is not { } line)
         {
-            line = File.ReadLines(path).Select(l => l.Trim()).FirstOrDefault(l => l.Length > 0 && !l.StartsWith('#'));
-        }
-        catch (Exception e)
-        {
-            _log.Write($"Names: could not read language.txt ({e.Message}); using {Fallback}");
+            _log.Write($"Names: the game's language could not be read; using {Fallback}");
             return Fallback;
         }
-        if (line is not null && Languages.TryGetValue(line, out var code))
+        if (Languages.TryGetValue(line, out var code))
             return code;
-        _log.Write($"Names: language {Quote(line)} in language.txt is not one the game lists; using {Fallback}");
+        _log.Write($"Names: the language {Quote(line)} is not one the game lists; using {Fallback}");
         return Fallback;
     }
 

@@ -68,11 +68,11 @@ public sealed class GameDataTable
         return index < 0 ? null : index;
     }
 
-    public static GameDataTable Read(string folder)
+    public static GameDataTable Read(GameSource source)
     {
         byte[] plain;
-        using (var decompressor = Zs.Reader(folder, Zs.Common))
-            plain = decompressor.Unwrap(File.ReadAllBytes(Path.Combine(folder, "romfs", TablePath))).ToArray();
+        using (var decompressor = Zs.Reader(source, Zs.Common))
+            plain = decompressor.Unwrap(source.Read(TablePath)).ToArray();
         var root = Byml.Map(Byml.Read(plain));
         var data = Byml.Map(root?.GetValueOrDefault("Data")) ?? throw new InvalidDataException("the GameData table has no Data");
         var kinds = new Dictionary<uint, GameDataKind>();
@@ -153,29 +153,29 @@ public sealed class GameData
         remove => _table.Ready -= value;
     }
 
-    public GameData(Logger log, string folder)
+    public GameData(Logger log, GameSource source)
     {
         _log = log;
-        _table = new(folder, Load, e => _log.Write($"Save: using the GameData table failed: {e.GetType().Name}: {e.Message}"));
+        _table = new(source, Load, e => _log.Write($"Save: using the GameData table failed: {e.GetType().Name}: {e.Message}"));
     }
 
     public GameDataTable? Current => _table.Current;
 
     public Task<GameDataTable?> Loading => _table.Loading;
 
-    public void SetFolder(string folder) => _table.SetFolder(folder);
+    public void SetSource(GameSource source) => _table.SetSource(source);
 
-    GameDataTable? Load(string folder)
+    GameDataTable? Load(GameSource source)
     {
         try
         {
-            if (string.IsNullOrEmpty(folder) || !Directory.Exists(Path.Combine(folder, "romfs")))
+            if (!source.Present)
             {
-                _log.Write($"Save: no romfs in {folder}; the saves are read without the game's table");
+                _log.Write($"Save: {source.Shown} not there; the saves are read without the game's table");
                 return null;
             }
             var watch = Stopwatch.StartNew();
-            var table = GameDataTable.Read(folder);
+            var table = GameDataTable.Read(source);
             _log.Write($"Save: the GameData table read in {watch.ElapsedMilliseconds} ms ({table.Count} entries)");
             return table;
         }

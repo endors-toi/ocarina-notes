@@ -341,7 +341,7 @@ public sealed class OcarinaView : JournalPageView
     public override void Entering()
     {
         _jukebox?.Pause();
-        _input.Read(_config.Selected, _config.GameFolder, _config.N64Mode);
+        _input.Read(_config.Place, _config.N64Mode);
         _input.FineTimer(true);
         _padShown = _input.PadConnected;
         ApplyFaces();
@@ -384,7 +384,7 @@ public sealed class OcarinaView : JournalPageView
     {
         if (IsDisposed)
             return;
-        if (!string.Equals(_bookFolder, _config.GameFolder, StringComparison.OrdinalIgnoreCase))
+        if (!string.Equals(_bookFolder, _config.Files.Id, StringComparison.OrdinalIgnoreCase))
             ReadBook();
         if (_sync.Game.Slot?.Hash != _songSlot)
             ReadSongs();
@@ -431,10 +431,10 @@ public sealed class OcarinaView : JournalPageView
 
     void ReadBook()
     {
-        var folder = _config.GameFolder;
-        _bookFolder = folder;
+        var source = _config.Files;
+        _bookFolder = source.Id;
         var reading = ++_bookReading;
-        Task.Run(() => MelodyBook.Read(folder, _names, _log)).ContinueWith(read =>
+        Task.Run(() => MelodyBook.Read(source, _names, _log)).ContinueWith(read =>
         {
             if (IsDisposed || !IsHandleCreated)
                 return;

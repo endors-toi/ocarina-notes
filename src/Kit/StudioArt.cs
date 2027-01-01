@@ -184,18 +184,18 @@ public sealed class StudioArt : IDisposable
     readonly Logger _log;
     readonly MessageNames _names;
     readonly object _lock = new();
-    string _folder;
+    GameSource _source;
     Task<StudioAssets> _loading;
     bool _disposed;
 
     public event Action? Ready;
 
-    public StudioArt(Logger log, string folder, MessageNames names)
+    public StudioArt(Logger log, GameSource source, MessageNames names)
     {
         _log = log;
         _names = names;
-        _folder = folder;
-        _loading = Start(folder);
+        _source = source;
+        _loading = Start(source);
     }
 
     public StudioAssets? Current
@@ -213,25 +213,25 @@ public sealed class StudioArt : IDisposable
         }
     }
 
-    public string Folder
+    public GameSource Source
     {
         get
         {
             lock (_lock)
-                return _folder;
+                return _source;
         }
     }
 
-    public bool SetFolder(string folder)
+    public bool SetSource(GameSource source)
     {
         Task<StudioAssets> old;
         lock (_lock)
         {
-            if (_disposed || string.Equals(_folder, folder, StringComparison.OrdinalIgnoreCase))
+            if (_disposed || _source.Same(source))
                 return false;
-            _folder = folder;
+            _source = source;
             old = _loading;
-            _loading = Start(folder);
+            _loading = Start(source);
         }
         Release(old);
         return true;
@@ -258,9 +258,9 @@ public sealed class StudioArt : IDisposable
             loading.ContinueWith(t => t.Result.Dispose(), TaskContinuationOptions.OnlyOnRanToCompletion);
     }
 
-    Task<StudioAssets> Start(string folder)
+    Task<StudioAssets> Start(GameSource source)
     {
-        var loading = Task.Run(() => Load(folder));
+        var loading = Task.Run(() => Load(source));
         loading.ContinueWith(t =>
         {
             lock (_lock)
@@ -278,27 +278,26 @@ public sealed class StudioArt : IDisposable
         return loading;
     }
 
-    StudioAssets Load(string folder)
+    StudioAssets Load(GameSource source)
     {
         var watch = Stopwatch.StartNew();
-        var romfs = Path.Combine(folder ?? "", "romfs");
-        var rooted = !string.IsNullOrEmpty(folder) && Directory.Exists(romfs);
+        var rooted = source.Present;
 
         PackTextures? pack = null;
         IReadOnlyList<string> mapNames = Array.Empty<string>();
         try
         {
             if (!rooted)
-                throw new DirectoryNotFoundException($"{romfs} does not exist");
+                throw new DirectoryNotFoundException($"{source.Shown} not there");
             try
             {
-                mapNames = UiPack.Names(romfs).Where(n => n.StartsWith(MapIconPrefix, StringComparison.Ordinal) && !n.Contains(ShadowPart, StringComparison.Ordinal)).ToList();
+                mapNames = UiPack.Names(source).Where(n => n.StartsWith(MapIconPrefix, StringComparison.Ordinal) && !n.Contains(ShadowPart, StringComparison.Ordinal)).ToList();
             }
             catch (Exception e)
             {
                 _log.Write($"Studio: the Common pack's texture names are unreadable ({Reason(e)}); map icons are drawn plain");
             }
-            pack = UiPack.Textures(romfs, FrameNames.Concat(SheetArt.Names).Concat(Songs).Concat(mapNames).Concat(Hearts).Append(NpcDecoName));
+            pack = UiPack.Textures(source, FrameNames.Concat(SheetArt.Names).Concat(Songs).Concat(mapNames).Concat(Hearts).Append(NpcDecoName));
         }
         catch (Exception e)
         {
@@ -339,9 +338,9 @@ public sealed class StudioArt : IDisposable
         try
         {
             if (!rooted)
-                throw new DirectoryNotFoundException($"{romfs} does not exist");
-            files = Directory.GetFiles(Path.Combine(romfs, IconFolder), "*" + Suffix)
-                .Select(f => Path.GetFileName(f)[..^Suffix.Length])
+                throw new DirectoryNotFoundException($"{source.Shown} not there");
+            files = source.List(IconFolder).Select(GameSource.NameOf).Where(n => n.EndsWith(Suffix, StringComparison.Ordinal))
+                .Select(n => n[..^Suffix.Length])
                 .OrderBy(n => n, StringComparer.Ordinal)
                 .ToArray();
         }
@@ -357,7 +356,7 @@ public sealed class StudioArt : IDisposable
             var (family, name) = pair;
             try
             {
-                var texture = Bntx.Read(Zs.Read(Path.Combine(romfs, IconFolder, name + Suffix)));
+                var texture = Bntx.Read(Zs.Read(source, GameSource.Join(IconFolder, name + Suffix)));
                 icons[name] = new StudioStamp(family, name, Display(name), Trimmed(ColourBgra(texture), texture.Width, texture.Height, name));
             }
             catch (Exception e)
@@ -388,9 +387,8 @@ public sealed class StudioArt : IDisposable
         var code = _names.LanguageCode;
         var fellBack = false;
         var bosses = new Dictionary<string, StudioStamp>(StringComparer.Ordinal);
-        var bossFolder = Path.Combine(romfs, BossFolder);
-        if (!rooted || !Directory.Exists(bossFolder))
-            _log.Write($"Studio: {bossFolder} does not exist; the boss cards are drawn plain");
+        if (!rooted || source.List(BossFolder).Count == 0)
+            _log.Write($"Studio: {source.At(BossFolder)} does not exist; the boss cards are drawn plain");
         else
             foreach (var boss in BossNames)
             {
@@ -398,14 +396,14 @@ public sealed class StudioArt : IDisposable
                 try
                 {
                     var language = code;
-                    if (!File.Exists(Path.Combine(bossFolder, $"{id}_{language}{Suffix}")))
+                    if (!source.Has($"{BossFolder}/{id}_{language}{Suffix}"))
                     {
                         language = Fallback;
                         if (code != Fallback)
                             fellBack = true;
                     }
-                    var body = ReadMask(Path.Combine(bossFolder, $"{id}_{language}{Suffix}"));
-                    var shadow = ReadMask(Path.Combine(bossFolder, $"{id}_Sh_{language}{Suffix}"));
+                    var body = ReadMask(source, $"{BossFolder}/{id}_{language}{Suffix}");
+                    var shadow = ReadMask(source, $"{BossFolder}/{id}_Sh_{language}{Suffix}");
                     bosses[id] = new StudioStamp(BossFamily, id, Display(id), BossCard(body, shadow, id));
                 }
                 catch (Exception e)
@@ -414,9 +412,9 @@ public sealed class StudioArt : IDisposable
                 }
             }
 
-        var dictionary = ModelDictionary(folder ?? "", rooted, out var dictionaryFailure);
-        var faces = LoadFaces(folder ?? "", dictionary, dictionaryFailure);
-        var rupeeModels = LoadRupeeModels(romfs, dictionary, dictionaryFailure, rupees);
+        var dictionary = ModelDictionary(source, rooted, out var dictionaryFailure);
+        var faces = LoadFaces(source, dictionary, dictionaryFailure);
+        var rupeeModels = LoadRupeeModels(source, dictionary, dictionaryFailure, rupees);
 
         var families = new List<StudioFamily>
         {
@@ -435,14 +433,14 @@ public sealed class StudioArt : IDisposable
         return new StudioAssets(frames, families, bosses, faces, rupeeModels, sheet, npcDeco);
     }
 
-    static byte[]? ModelDictionary(string folder, bool rooted, out string? failure)
+    static byte[]? ModelDictionary(GameSource source, bool rooted, out string? failure)
     {
         failure = null;
         try
         {
             if (!rooted)
-                failure = $"{Path.Combine(folder, "romfs")} does not exist";
-            else if (Zs.Dictionary(folder, Zs.Common) is { } dictionary)
+                failure = $"{source.Shown} not there";
+            else if (Zs.Dictionary(source, Zs.Common) is { } dictionary)
                 return dictionary;
             else
                 failure = $"ZsDic.pack.zs holds no {Zs.Common}";
@@ -454,14 +452,14 @@ public sealed class StudioArt : IDisposable
         return null;
     }
 
-    RupeeModels? LoadRupeeModels(string romfs, byte[]? dictionary, string? failure, IReadOnlyList<StudioStamp> rupees)
+    RupeeModels? LoadRupeeModels(GameSource source, byte[]? dictionary, string? failure, IReadOnlyList<StudioStamp> rupees)
     {
         try
         {
             if (dictionary is null)
                 throw new InvalidDataException(failure ?? $"no {Zs.Common}");
             using var decompressor = Zs.With(dictionary);
-            RupeeMesh Mesh(string file) => RupeeMesh.Parse(decompressor.Unwrap(File.ReadAllBytes(Path.Combine(romfs, ModelFolder, file))).ToArray());
+            RupeeMesh Mesh(string file) => RupeeMesh.Parse(decompressor.Unwrap(source.Read(GameSource.Join(ModelFolder, file))).ToArray());
             var body = Mesh(RupeeModel);
             var gold = Mesh(GoldRupeeModel);
             var tints = new Dictionary<string, RupeeTint>(StringComparer.Ordinal);
@@ -485,7 +483,7 @@ public sealed class StudioArt : IDisposable
         }
     }
 
-    StudioFaces LoadFaces(string folder, byte[]? dictionary, string? failure)
+    StudioFaces LoadFaces(GameSource source, byte[]? dictionary, string? failure)
     {
         var found = new FontFamily?[FaceFiles.Length];
         for (var i = 0; i < FaceFiles.Length; i++)
@@ -495,7 +493,7 @@ public sealed class StudioArt : IDisposable
             {
                 if (failure is not null)
                     throw new InvalidDataException(failure);
-                found[i] = Face(Path.Combine(folder, "romfs"), dictionary!, file, family);
+                found[i] = Face(source, dictionary!, file, family);
             }
             catch (Exception e)
             {
@@ -505,13 +503,13 @@ public sealed class StudioArt : IDisposable
         return new StudioFaces(found[0], found[1], found[2]);
     }
 
-    static FontFamily Face(string romfs, byte[] dictionary, string file, string family)
+    static FontFamily Face(GameSource source, byte[] dictionary, string file, string family)
     {
         lock (FaceLock)
             if (Faces.TryGetValue(file, out var known))
                 return known.Families[0];
         using var decompressor = Zs.With(dictionary);
-        var font = KitArt.Unwrap(decompressor.Unwrap(File.ReadAllBytes(Path.Combine(romfs, Scalable, file + FontSuffix))).ToArray());
+        var font = KitArt.Unwrap(decompressor.Unwrap(source.Read(GameSource.Join(Scalable, file + FontSuffix))).ToArray());
         lock (FaceLock)
         {
             if (Faces.TryGetValue(file, out var known))
@@ -561,9 +559,9 @@ public sealed class StudioArt : IDisposable
         }
     }
 
-    static (byte[] Mask, int Width, int Height) ReadMask(string path)
+    static (byte[] Mask, int Width, int Height) ReadMask(GameSource source, string path)
     {
-        var texture = Bntx.Read(Zs.Read(path));
+        var texture = Bntx.Read(Zs.Read(source, path));
         return (Bntx.DecodeMask(texture), texture.Width, texture.Height);
     }
 

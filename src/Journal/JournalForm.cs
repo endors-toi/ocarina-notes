@@ -325,9 +325,9 @@ public sealed class JournalForm : Form
         _historyTimer.Start();
     }
 
-    public void StudioFolder(string folder)
+    public void StudioSource(GameSource source)
     {
-        if (_studio.SetFolder(folder))
+        if (_studio.SetSource(source))
             ArtChanged();
     }
 
@@ -364,7 +364,7 @@ public sealed class JournalForm : Form
     {
         var version = ++_version;
         var quests = _app.Gossip.State();
-        Task.Run(() => TodaysRecord.Build(_app.Store, _app.Uploads, _app.Names, _app.History, quests, _app.Totals.Log(), _app.Log)).ContinueWith(built =>
+        Task.Run(() => TodaysRecord.Build(_app.Store, _app.Uploads, _app.Names, _app.History, quests, _app.Totals.Log(), _app.Played, _app.Log)).ContinueWith(built =>
         {
             if (IsDisposed || version != _version)
                 return;

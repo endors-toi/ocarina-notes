@@ -150,7 +150,7 @@ public sealed class OcarinaSound : IDisposable, IAudioSource
     }
 
     readonly Logger _log;
-    readonly Func<string> _folder;
+    readonly Func<GameSource> _source;
     readonly object _lock = new();
     readonly object _load = new();
     readonly List<Voice> _voices = new();
@@ -163,10 +163,10 @@ public sealed class OcarinaSound : IDisposable, IAudioSource
     int _generation;
     float _bend = 1;
 
-    public OcarinaSound(Logger log, Func<string> folder)
+    public OcarinaSound(Logger log, Func<GameSource> source)
     {
         _log = log;
-        _folder = folder;
+        _source = source;
         _out = new AudioOut(log, "Ocarina sound", why => $"Play Ocarina: Windows' audio output failed ({why}); the ocarina stays silent until the next note", this);
     }
 
@@ -276,22 +276,21 @@ public sealed class OcarinaSound : IDisposable, IAudioSource
 
     Sample? Load(string name, bool stereo)
     {
-        var folder = _folder() ?? "";
+        var source = _source();
         lock (_load)
-            if (!string.Equals(folder, _samplesFrom, StringComparison.OrdinalIgnoreCase))
+            if (!string.Equals(source.Id, _samplesFrom, StringComparison.OrdinalIgnoreCase))
             {
                 _samples.Clear();
-                _samplesFrom = folder;
+                _samplesFrom = source.Id;
             }
-        return _samples.GetOrAdd(name, _ => new Lazy<Sample?>(() => Read(folder, name, stereo))).Value;
+        return _samples.GetOrAdd(name, _ => new Lazy<Sample?>(() => Read(source, name, stereo))).Value;
     }
 
-    Sample? Read(string folder, string name, bool stereo)
+    Sample? Read(GameSource source, string name, bool stereo)
     {
-        var path = Path.Combine(folder, "romfs", StreamFolder, name + ".bwav");
         try
         {
-            var sound = Bwav.Read(File.ReadAllBytes(path));
+            var sound = Bwav.Read(source.Read(GameSource.Join(StreamFolder, name + ".bwav")));
             if (sound.Rate != Rate)
                 throw new InvalidDataException($"it runs at {sound.Rate} Hz, not {Rate}");
             var length = sound.Length;

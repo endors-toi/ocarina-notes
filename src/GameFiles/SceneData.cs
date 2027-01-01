@@ -46,26 +46,26 @@ public sealed class SceneData
 
     readonly Logger _log;
     readonly object _lock = new();
-    string _folder;
+    GameSource _source;
     ConcurrentDictionary<string, Lazy<Task<SceneInfo>>> _scenes = new(StringComparer.Ordinal);
     Lazy<byte[]?> _dictionary;
 
-    public SceneData(Logger log, string folder)
+    public SceneData(Logger log, GameSource source)
     {
         _log = log;
-        _folder = folder;
-        _dictionary = new Lazy<byte[]?>(() => Zs.Dictionary(folder, Zs.Placements));
+        _source = source;
+        _dictionary = new Lazy<byte[]?>(() => Zs.Dictionary(source, Zs.Placements));
     }
 
-    public void SetFolder(string folder)
+    public void SetSource(GameSource source)
     {
         lock (_lock)
         {
-            if (string.Equals(_folder, folder, StringComparison.OrdinalIgnoreCase))
+            if (_source.Same(source))
                 return;
-            _folder = folder;
+            _source = source;
             _scenes = new(StringComparer.Ordinal);
-            _dictionary = new Lazy<byte[]?>(() => Zs.Dictionary(folder, Zs.Placements));
+            _dictionary = new Lazy<byte[]?>(() => Zs.Dictionary(source, Zs.Placements));
         }
     }
 
@@ -73,31 +73,30 @@ public sealed class SceneData
     {
         if (string.IsNullOrEmpty(stage) || !stage.All(c => char.IsAsciiLetterOrDigit(c) || c == '_'))
             return null;
-        string folder;
+        GameSource source;
         ConcurrentDictionary<string, Lazy<Task<SceneInfo>>> scenes;
         Lazy<byte[]?> dictionary;
         lock (_lock)
         {
-            folder = _folder;
+            source = _source;
             scenes = _scenes;
             dictionary = _dictionary;
         }
-        var task = scenes.GetOrAdd(stage, s => new Lazy<Task<SceneInfo>>(() => Task.Run(() => Load(folder, dictionary, s)))).Value;
+        var task = scenes.GetOrAdd(stage, s => new Lazy<Task<SceneInfo>>(() => Task.Run(() => Load(source, dictionary, s)))).Value;
         return task.IsCompletedSuccessfully ? task.Result : null;
     }
 
-    SceneInfo Load(string folder, Lazy<byte[]?> dictionary, string stage)
+    SceneInfo Load(GameSource source, Lazy<byte[]?> dictionary, string stage)
     {
         try
         {
-            var romfs = Path.Combine(folder, "romfs");
-            if (!Directory.Exists(romfs))
+            if (!source.Present)
             {
-                _log.Write($"Scenes: {romfs} does not exist; {stage} shows by its stage name");
+                _log.Write($"Scenes: {source.Shown} not there; {stage} shows by its stage name");
                 return Nothing;
             }
-            var dungeon = IsDungeon(romfs, stage);
-            var (boxes, placements) = Placements(romfs, dictionary, stage);
+            var dungeon = IsDungeon(source, stage);
+            var (boxes, placements) = Placements(source, dictionary, stage);
             var actors = new Dictionary<uint, string>();
             foreach (var placement in placements.Values)
                 actors.TryAdd(Murmur3.Hash(placement.Actor), placement.Actor);
@@ -111,20 +110,20 @@ public sealed class SceneData
         }
     }
 
-    static bool IsDungeon(string romfs, string stage)
+    static bool IsDungeon(GameSource source, string stage)
     {
-        var path = Path.Combine(romfs, "Scene", "Component", "DungeonParam", $"{stage}.game__scene__DungeonParam.bgyml");
-        if (!File.Exists(path))
+        var path = $"Scene/Component/DungeonParam/{stage}.game__scene__DungeonParam.bgyml";
+        if (!source.Has(path))
             return false;
-        var root = Byml.Map(Byml.Read(File.ReadAllBytes(path)));
+        var root = Byml.Map(Byml.Read(source.Read(path)));
         return root is not null && !(root.GetValueOrDefault("IsFieldData") is true);
     }
 
-    static (List<LocationBox>, Dictionary<ulong, Placement>) Placements(string romfs, Lazy<byte[]?> dictionary, string stage)
+    static (List<LocationBox>, Dictionary<ulong, Placement>) Placements(GameSource source, Lazy<byte[]?> dictionary, string stage)
     {
         var boxes = new List<LocationBox>();
         var placements = new Dictionary<ulong, Placement>();
-        foreach (var fields in Actors(romfs, dictionary, stage))
+        foreach (var fields in Actors(source, dictionary, stage))
         {
             if (fields.GetValueOrDefault("Gyaml") is not string gyaml || gyaml.Length == 0)
                 continue;
@@ -145,13 +144,11 @@ public sealed class SceneData
     internal static ulong? HashOf(IReadOnlyDictionary<string, object?> fields) =>
         fields.GetValueOrDefault("Hash") switch { ulong u => u, long l => unchecked((ulong)l), _ => null };
 
-    internal static IEnumerable<IReadOnlyDictionary<string, object?>> Actors(string romfs, Lazy<byte[]?> dictionary, string stage)
+    internal static IEnumerable<IReadOnlyDictionary<string, object?>> Actors(GameSource source, Lazy<byte[]?> dictionary, string stage)
     {
-        var banc = Path.Combine(romfs, "Banc");
-        if (!Directory.Exists(banc))
-            yield break;
+        var all = source.List("Banc", true);
         var files = new[] { $"{stage}_Static.bcett.byml.zs", $"{stage}_Dynamic.bcett.byml.zs" }
-            .SelectMany(name => Directory.EnumerateFiles(banc, name, SearchOption.AllDirectories))
+            .SelectMany(name => all.Where(f => string.Equals(GameSource.NameOf(f), name, StringComparison.OrdinalIgnoreCase)))
             .ToList();
         if (files.Count == 0)
             yield break;
@@ -160,7 +157,7 @@ public sealed class SceneData
         using var decompressor = Zs.With(dict);
         foreach (var file in files)
         {
-            var root = Byml.Map(Byml.Read(decompressor.Unwrap(File.ReadAllBytes(file)).ToArray()));
+            var root = Byml.Map(Byml.Read(decompressor.Unwrap(source.Read(file)).ToArray()));
             foreach (var actor in Byml.List(root?.GetValueOrDefault("Actors")) ?? Array.Empty<object?>())
                 if (Byml.Map(actor) is { } fields)
                     yield return fields;

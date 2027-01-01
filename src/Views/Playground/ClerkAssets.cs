@@ -38,11 +38,11 @@ public static class ClerkAssets
     static readonly string[] Read = { "_a0", "_a1", "_n0", "_rgh0", "_ao0", "_mt0", "_gn3", "_e0" };
     static readonly string[] Required = { "_a0", "_e0", "_gn3" };
 
-    public static Task<Clerk?> Load(string folder, ClerkCast cast, Logger log) => Task.Run(() =>
+    public static Task<Clerk?> Load(GameSource source, ClerkCast cast, Logger log) => Task.Run(() =>
     {
         try
         {
-            return Build(folder, cast, log);
+            return Build(source, cast, log);
         }
         catch (Exception e)
         {
@@ -55,17 +55,17 @@ public static class ClerkAssets
         }
     });
 
-    public static Task<GameModel?> LoadWallet(string folder, int look, Logger log) => Task.Run(() =>
+    public static Task<GameModel?> LoadWallet(GameSource source, int look, Logger log) => Task.Run(() =>
     {
         var (file, whose) = Wallets[look];
         try
         {
             var watch = Stopwatch.StartNew();
-            var romfs = Romfs(folder);
+            Check(source);
             BfresModel model;
-            using (var decompressor = Zs.Reader(folder, Zs.Common))
-                model = BfresModel.Parse(decompressor.Unwrap(File.ReadAllBytes(Path.Combine(romfs, "Model", file))).ToArray());
-            var made = Look(model, romfs, log, whose + "'s");
+            using (var decompressor = Zs.Reader(source, Zs.Common))
+                model = BfresModel.Parse(decompressor.Unwrap(source.Read(GameSource.Join("Model", file))).ToArray());
+            var made = Look(model, source, log, whose + "'s");
             log.Write($"Playground: {whose} read from the install in {watch.ElapsedMilliseconds} ms: {model.Shapes.Count} shapes, {made.Textures.Count} textures");
             return made;
         }
@@ -80,30 +80,30 @@ public static class ClerkAssets
         }
     });
 
-    public static Task<Creature?> LoadCreature(string folder, string modelFile, IReadOnlyList<(string File, string Prefix)> animations, string whose, Logger log) => Task.Run(() =>
+    public static Task<Creature?> LoadCreature(GameSource source, string modelFile, IReadOnlyList<(string File, string Prefix)> animations, string whose, Logger log) => Task.Run(() =>
     {
         try
         {
             var watch = Stopwatch.StartNew();
-            var romfs = Romfs(folder);
+            Check(source);
             BfresModel model;
             var clips = new Dictionary<string, BfresClip>(StringComparer.Ordinal);
-            using (var decompressor = Zs.Reader(folder, Zs.Common))
+            using (var decompressor = Zs.Reader(source, Zs.Common))
             {
-                model = BfresModel.Parse(decompressor.Unwrap(File.ReadAllBytes(Path.Combine(romfs, "Model", modelFile))).ToArray());
+                model = BfresModel.Parse(decompressor.Unwrap(source.Read(GameSource.Join("Model", modelFile))).ToArray());
                 foreach (var (file, prefix) in animations)
                 {
-                    var path = Path.Combine(romfs, "Model", file);
-                    if (!File.Exists(path))
+                    var path = GameSource.Join("Model", file);
+                    if (!source.Has(path))
                     {
                         log.Write($"Playground: {whose} {file} is not in the install; it does without those clips");
                         continue;
                     }
-                    foreach (var clip in BfresAnimation.Parse(decompressor.Unwrap(File.ReadAllBytes(path)).ToArray()))
+                    foreach (var clip in BfresAnimation.Parse(decompressor.Unwrap(source.Read(path)).ToArray()))
                         clips[prefix + clip.Name] = clip with { Name = prefix + clip.Name };
                 }
             }
-            var look = Look(model, romfs, log, whose + "'s");
+            var look = Look(model, source, log, whose + "'s");
             log.Write($"Playground: {whose} read from the install in {watch.ElapsedMilliseconds} ms: {model.Shapes.Count} shapes, {model.Bones.Count} bones, {look.Textures.Count} textures, {clips.Count} clips");
             return new Creature(model, clips, look.Textures, look.Drawn);
         }
@@ -118,12 +118,12 @@ public static class ClerkAssets
         }
     });
 
-    public static Task<Bitmap?> LoadShutter(string folder, Logger log) => Task.Run(() =>
+    public static Task<Bitmap?> LoadShutter(GameSource source, Logger log) => Task.Run(() =>
     {
         try
         {
-            var path = Path.Combine(Romfs(folder), "Tex", ShutterTexture + ".bntx.zs");
-            var (texture, _) = Texture(Bntx.FirstMip(Zs.Read(path)), ShutterTexture);
+            var path = GameSource.Join("Tex", ShutterTexture + ".bntx.zs");
+            var (texture, _) = Texture(Bntx.FirstMip(Zs.Read(source, path)), ShutterTexture);
             if (texture.Format != ClerkTextureFormat.Rgba8)
                 throw new InvalidDataException("not a colour texture");
             var strip = Math.Max(1, (int)(texture.Width * ShutterStrip));
@@ -162,39 +162,37 @@ public static class ClerkAssets
         }
     });
 
-    static string Romfs(string folder)
+    static void Check(GameSource source)
     {
-        var romfs = Path.Combine(folder ?? "", "romfs");
-        if (string.IsNullOrEmpty(folder) || !Directory.Exists(romfs))
-            throw new DirectoryNotFoundException($"{romfs} does not exist");
-        return romfs;
+        if (!source.Present)
+            throw new DirectoryNotFoundException($"{source.Shown} not there");
     }
 
-    static Clerk Build(string folder, ClerkCast cast, Logger log)
+    static Clerk Build(GameSource source, ClerkCast cast, Logger log)
     {
         var watch = Stopwatch.StartNew();
-        var romfs = Romfs(folder);
+        Check(source);
         var wanted = cast.Clips.ToHashSet(StringComparer.Ordinal);
         BfresModel model;
         var clips = new Dictionary<string, BfresClip>(StringComparer.Ordinal);
-        using (var decompressor = Zs.Reader(folder, Zs.Common))
+        using (var decompressor = Zs.Reader(source, Zs.Common))
         {
-            model = BfresModel.Parse(decompressor.Unwrap(File.ReadAllBytes(Path.Combine(romfs, "Model", $"{cast.Model}.{cast.Model}.bfres.zs"))).ToArray());
+            model = BfresModel.Parse(decompressor.Unwrap(source.Read(GameSource.Join("Model", $"{cast.Model}.{cast.Model}.bfres.zs"))).ToArray());
             foreach (var file in cast.Animations)
             {
-                var path = Path.Combine(romfs, "Model", file + ".anim.bfres.zs");
-                if (!File.Exists(path))
+                var path = GameSource.Join("Model", file + ".anim.bfres.zs");
+                if (!source.Has(path))
                 {
                     log.Write($"Playground: {cast.Who}'s {file} is not in the install; the clerk does without those clips");
                     continue;
                 }
-                foreach (var clip in BfresAnimation.Parse(decompressor.Unwrap(File.ReadAllBytes(path)).ToArray(), wanted.Contains))
+                foreach (var clip in BfresAnimation.Parse(decompressor.Unwrap(source.Read(path)).ToArray(), wanted.Contains))
                     clips[clip.Name] = clip;
             }
         }
         foreach (var missing in wanted.Where(n => !clips.ContainsKey(n)))
             log.Write($"Playground: {cast.Who}'s {missing} clip is not in the install; the clerk does without it");
-        var look = Look(model, romfs, log, cast.Who + "'s");
+        var look = Look(model, source, log, cast.Who + "'s");
         var decoded = look.Textures.Values.Sum(t => (long)t.Data.Length) / 1048576.0;
         log.Write(string.Create(CultureInfo.InvariantCulture,
             $"Playground: {cast.Who} read from the install in {watch.ElapsedMilliseconds} ms: {model.Shapes.Count} shapes, {model.Shapes.Sum(sh => sh.Positions.Length)} vertices, {model.Bones.Count} bones, {model.MatrixBones.Length} matrices, {look.Textures.Count} textures ({decoded:0.0} MB decoded), {clips.Count} clips"));
@@ -203,7 +201,7 @@ public static class ClerkAssets
         return new Clerk(model, clips, look.Textures, look.Drawn);
     }
 
-    static GameModel Look(BfresModel model, string romfs, Logger log, string whose)
+    static GameModel Look(BfresModel model, GameSource source, Logger log, string whose)
     {
         var wanted = model.Materials.SelectMany(m => Read.Where(m.Samplers.ContainsKey).Select(s => m.Samplers[s])).Distinct(StringComparer.Ordinal).ToList();
         var textures = new ConcurrentDictionary<string, ClerkTexture>(StringComparer.Ordinal);
@@ -211,10 +209,10 @@ public static class ClerkAssets
         {
             try
             {
-                var path = Path.Combine(romfs, "Tex", name + ".bntx.zs");
-                if (!File.Exists(path))
+                var path = GameSource.Join("Tex", name + ".bntx.zs");
+                if (!source.Has(path))
                     throw new FileNotFoundException("no Tex/ file");
-                var (texture, errors) = Texture(Bntx.FirstMip(Zs.Read(path)), name);
+                var (texture, errors) = Texture(Bntx.FirstMip(Zs.Read(source, path)), name);
                 textures[name] = texture;
                 if (errors > 0)
                     log.Write($"Playground: {whose} {name} holds {errors} block(s) the decoder could not read");

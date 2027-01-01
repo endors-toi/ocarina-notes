@@ -11,24 +11,24 @@ public sealed class HistoryNames
 
     readonly Logger _log;
     readonly object _lock = new();
-    string _folder;
+    GameSource _source;
     Lazy<Task<Loaded>> _loaded;
 
-    public HistoryNames(Logger log, string folder)
+    public HistoryNames(Logger log, GameSource source)
     {
         _log = log;
-        _folder = folder;
-        _loaded = Start(folder);
+        _source = source;
+        _loaded = Start(source);
     }
 
-    public void SetFolder(string folder)
+    public void SetSource(GameSource source)
     {
         lock (_lock)
         {
-            if (string.Equals(_folder, folder, StringComparison.OrdinalIgnoreCase))
+            if (_source.Same(source))
                 return;
-            _folder = folder;
-            _loaded = Start(folder);
+            _source = source;
+            _loaded = Start(source);
         }
     }
 
@@ -55,41 +55,25 @@ public sealed class HistoryNames
         return loaded.Value.GetAwaiter().GetResult();
     }
 
-    Lazy<Task<Loaded>> Start(string folder) => new(() => Task.Run(() => Load(folder)));
+    Lazy<Task<Loaded>> Start(GameSource source) => new(() => Task.Run(() => Load(source)));
 
-    Loaded Load(string folder)
+    Loaded Load(GameSource source)
     {
         try
         {
-            var romfs = Path.Combine(folder ?? "", "romfs");
-            if (string.IsNullOrEmpty(folder) || !Directory.Exists(romfs))
+            if (!source.Present)
             {
-                _log.Write($"History: {romfs} does not exist; history names show raw hashes");
+                _log.Write($"History: {source.Shown} not there; history names show raw hashes");
                 return Nothing;
             }
             var actors = new Dictionary<uint, string>();
-            var packs = Path.Combine(romfs, "Pack", "Actor");
-            if (Directory.Exists(packs))
-                foreach (var file in Directory.EnumerateFiles(packs, "*" + PackSuffix))
-                {
-                    var name = Path.GetFileName(file);
-                    actors.TryAdd(Crc32.Hash(name[..^PackSuffix.Length]), name[..^PackSuffix.Length]);
-                }
-            var icons = Path.Combine(romfs, "UI", "Tex", "Icon");
-            if (Directory.Exists(icons))
-                foreach (var file in Directory.EnumerateFiles(icons, "*" + IconSuffix))
-                {
-                    var name = Path.GetFileName(file)[..^IconSuffix.Length];
-                    actors.TryAdd(Crc32.Hash(name), name);
-                }
+            foreach (var name in source.List("Pack/Actor").Select(GameSource.NameOf).Where(n => n.EndsWith(PackSuffix, StringComparison.OrdinalIgnoreCase)))
+                actors.TryAdd(Crc32.Hash(name[..^PackSuffix.Length]), name[..^PackSuffix.Length]);
+            foreach (var name in source.List("UI/Tex/Icon").Select(GameSource.NameOf).Where(n => n.EndsWith(IconSuffix, StringComparison.OrdinalIgnoreCase)))
+                actors.TryAdd(Crc32.Hash(name[..^IconSuffix.Length]), name[..^IconSuffix.Length]);
             var stages = new Dictionary<uint, string>();
-            var banc = Path.Combine(romfs, "Banc");
-            if (Directory.Exists(banc))
-                foreach (var file in Directory.EnumerateFiles(banc, "*" + StageSuffix, SearchOption.AllDirectories))
-                {
-                    var name = Path.GetFileName(file);
-                    stages.TryAdd(Murmur3.Hash(name[..^StageSuffix.Length]), name[..^StageSuffix.Length]);
-                }
+            foreach (var name in source.List("Banc", true).Select(GameSource.NameOf).Where(n => n.EndsWith(StageSuffix, StringComparison.OrdinalIgnoreCase)))
+                stages.TryAdd(Murmur3.Hash(name[..^StageSuffix.Length]), name[..^StageSuffix.Length]);
             _log.Write($"History: {actors.Count} actor ids and {stages.Count} stage ids read from the install");
             return new Loaded(actors, stages);
         }

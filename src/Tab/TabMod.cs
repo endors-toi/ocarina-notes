@@ -32,27 +32,26 @@ public static class TabMod
 
     public static string RomfsRelative(string path) => "romfs\\" + path.Replace('/', '\\');
 
-    public static IReadOnlyList<TabModFile> Build(string install, Logger log, string envSet = "", Action<string>? layoutDocument = null)
+    public static IReadOnlyList<TabModFile> Build(GameSource source, Logger log, string envSet = "", Action<string>? layoutDocument = null)
     {
         if (envSet.Length > 0 && !EnvSets.Contains(envSet))
             throw new InvalidDataException($"the tab's env set '{envSet}' is not one the game's − menu applies ({string.Join(", ", EnvSets)})");
-        var romfs = Path.Combine(install, "romfs");
-        var minus = Graph(romfs, MinusPath);
-        var map = Graph(romfs, MapPath);
-        var threads = Graph(romfs, ThreadsPath);
-        var load = Graph(romfs, LoadPath);
-        var destroy = Graph(romfs, DestroyPath);
-        var screensFrame = File.ReadAllBytes(Path.Combine(romfs, ScreensPath.Replace('/', '\\')));
+        var minus = Graph(source, MinusPath);
+        var map = Graph(source, MapPath);
+        var threads = Graph(source, ThreadsPath);
+        var load = Graph(source, LoadPath);
+        var destroy = Graph(source, DestroyPath);
+        var screensFrame = source.Read(ScreensPath);
         var screensPlain = Zs.Plain(screensFrame);
         var screens = Byml.Read(screensPlain);
         var version = BinaryPrimitives.ReadUInt16LittleEndian(screensPlain.AsSpan(2));
         Prove(ScreensPath, screensPlain, BymlWriter.Write(screens, version));
-        var addressPlain = Zs.Unwrap(install, File.ReadAllBytes(Path.Combine(romfs, AddressPath.Replace('/', '\\'))))
+        var addressPlain = Zs.Unwrap(source, source.Read(AddressPath))
             ?? throw new InvalidDataException($"{AddressPath} does not unpack");
         var addresses = Byml.Read(addressPlain);
         var (addressVersion, addressBig) = BymlWriter.Header(addressPlain);
         Prove(AddressPath, addressPlain, BymlWriter.Write(addresses, addressVersion, addressBig));
-        var archive = Archive(install, log, layoutDocument);
+        var archive = Archive(source, log, layoutDocument);
         EditLoad(load.Graph);
         EditDestroy(destroy.Graph);
         var addressBytes = BymlWriter.Write(AddAddress(addresses), addressVersion, addressBig);
@@ -100,10 +99,10 @@ public static class TabMod
         return packed;
     }
 
-    static byte[] Archive(string install, Logger log, Action<string>? layoutDocument)
+    static byte[] Archive(GameSource source, Logger log, Action<string>? layoutDocument)
     {
         var path = string.Format(ArchiveFormat, "Common") + ".zs";
-        var plain = Zs.Unwrap(install, File.ReadAllBytes(Path.Combine(install, "romfs", path.Replace('/', '\\'))))
+        var plain = Zs.Unwrap(source, source.Read(path))
             ?? throw new InvalidDataException($"{path} does not unpack");
         var files = Sarc.Read(plain);
         Prove(path, plain, Sarc.Write(files));
@@ -118,16 +117,16 @@ public static class TabMod
                 throw new InvalidDataException($"{reference}: the tab's layout reads only the Common archive");
             return new BuilLayout(layouts.TryGetValue(parts[1], out var data) ? data : throw new InvalidDataException($"{parts[1]} is not in the Common archive"));
         }
-        foreach (var source in TabLayout.Sources)
+        foreach (var from in TabLayout.Sources)
         {
-            var original = layouts[source.Split('/')[1]];
-            var again = BuilLayout.Build(new BuilDocument { Base = source }, Source);
-            Prove(source, original, again);
+            var original = layouts[from.Split('/')[1]];
+            var again = BuilLayout.Build(new BuilDocument { Base = from }, Source);
+            Prove(from, original, again);
         }
         var baseLayout = Source(TabLayout.Base);
         var document = TabLayout.Document(baseLayout.Panes().Count);
         var layout = BuilLayout.Build(document, Source);
-        layoutDocument?.Invoke(BuilLayout.Json(document, Source(TabLayout.Base), install));
+        layoutDocument?.Invoke(BuilLayout.Json(document, Source(TabLayout.Base), Path.GetDirectoryName(source.Shown) ?? ""));
         var found = new SortedDictionary<string, byte[]>(StringComparer.Ordinal);
         var todo = new Stack<string>(NamedLayouts(layout, layouts.Keys));
         while (todo.Count > 0)
@@ -236,9 +235,9 @@ public static class TabMod
 
     sealed record Loaded(AinbGraph Graph, byte[] Bytes);
 
-    static Loaded Graph(string romfs, string path)
+    static Loaded Graph(GameSource source, string path)
     {
-        var bytes = File.ReadAllBytes(Path.Combine(romfs, path.Replace('/', '\\')));
+        var bytes = source.Read(path);
         var graph = Ainb.Read(bytes);
         Prove(path, bytes, Ainb.Write(graph));
         return new Loaded(Ainb.Read(bytes), bytes);

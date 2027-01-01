@@ -165,24 +165,22 @@ public sealed class KitArt
         remove => _assets.Ready -= value;
     }
 
-    public KitArt(Logger log, string folder)
+    public KitArt(Logger log, GameSource source)
     {
         _log = log;
-        _assets = new(folder, Load, e => _log.Write($"Kit: showing the kit failed: {e.GetType().Name}: {e.Message}"));
+        _assets = new(source, Load, e => _log.Write($"Kit: showing the kit failed: {e.GetType().Name}: {e.Message}"));
     }
 
     public KitAssets? Current => _assets.Current;
 
     public Task Loading => _assets.Loading;
 
-    public static List<Bitmap> RandomItems(string folder, int count)
+    public static List<Bitmap> RandomItems(GameSource source, int count)
     {
         var items = new List<Bitmap>();
-        var dir = Path.Combine(folder ?? "", "romfs", IconFolder);
-        if (!Directory.Exists(dir))
-            return items;
-        var names = Directory.GetFiles(dir, "Item_*" + IconSuffix)
-            .Select(f => Path.GetFileName(f)[..^IconSuffix.Length])
+        var names = source.List(IconFolder).Select(GameSource.NameOf)
+            .Where(f => f.StartsWith("Item_", StringComparison.Ordinal) && f.EndsWith(IconSuffix, StringComparison.Ordinal))
+            .Select(f => f[..^IconSuffix.Length])
             .Where(n => !n.EndsWith("_PouchIcon", StringComparison.Ordinal))
             .OrderBy(_ => Random.Shared.Next())
             .ToList();
@@ -192,7 +190,7 @@ public sealed class KitArt
                 break;
             try
             {
-                var pack = Zs.Read(Path.Combine(dir, name + IconSuffix));
+                var pack = Zs.Read(source, $"{IconFolder}/{name}{IconSuffix}");
                 items.Add(FromColour(name, Bntx.Find(pack, name)).Bitmap);
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or ZstdSharp.ZstdException)
@@ -202,19 +200,18 @@ public sealed class KitArt
         return items;
     }
 
-    public void SetFolder(string folder) => _assets.SetFolder(folder);
+    public void SetSource(GameSource source) => _assets.SetSource(source);
 
-    KitAssets Load(string folder)
+    KitAssets Load(GameSource source)
     {
         var watch = Stopwatch.StartNew();
-        var romfs = Path.Combine(folder ?? "", "romfs");
         byte[]? dictionary = null;
         string? dictionaryFailure = null;
         try
         {
-            if (string.IsNullOrEmpty(folder) || !Directory.Exists(romfs))
-                dictionaryFailure = $"{romfs} does not exist";
-            else if ((dictionary = Zs.Dictionary(folder, Zs.Common)) is null)
+            if (!source.Present)
+                dictionaryFailure = $"{source.Shown} not there";
+            else if ((dictionary = Zs.Dictionary(source, Zs.Common)) is null)
                 dictionaryFailure = $"ZsDic.pack.zs holds no {Zs.Common}";
         }
         catch (Exception e)
@@ -227,7 +224,7 @@ public sealed class KitArt
             {
                 if (dictionaryFailure is not null)
                     throw new InvalidDataException(dictionaryFailure);
-                return Register(file, family, romfs, dictionary!);
+                return Register(file, family, source, dictionary!);
             }
             catch (Exception e)
             {
@@ -246,20 +243,20 @@ public sealed class KitArt
         string? packFailure = null;
         try
         {
-            if (!Directory.Exists(romfs))
-                packFailure = $"{romfs} does not exist";
+            if (!source.Present)
+                packFailure = $"{source.Shown} not there";
             else
-                pack = UiPack.Textures(romfs, Textures.Concat(CommonIcons));
+                pack = UiPack.Textures(source, Textures.Concat(CommonIcons));
         }
         catch (Exception e)
         {
             packFailure = Reason(e);
         }
-        void Take(string name, Func<string, BntxTexture> source)
+        void Take(string name, Func<string, BntxTexture> read)
         {
             try
             {
-                var texture = source(name);
+                var texture = read(name);
                 pieces[name] = texture.Kind == TextureKind.Bc4 ? FromMask(name, texture) : FromColour(name, texture);
             }
             catch (Exception e)
@@ -276,9 +273,9 @@ public sealed class KitArt
         pack = null;
         Func<string, BntxTexture> Plain(string path) => name =>
         {
-            if (!Directory.Exists(romfs))
-                throw new InvalidDataException($"{romfs} does not exist");
-            return Bntx.Find(Zs.Read(Path.Combine(romfs, path)), name);
+            if (!source.Present)
+                throw new InvalidDataException($"{source.Shown} not there");
+            return Bntx.Find(Zs.Read(source, path), name);
         };
         Take(Crest, Plain(NotesPack));
         foreach (var name in Icons.Except(CommonIcons).Where(n => n != Crest))
@@ -290,11 +287,11 @@ public sealed class KitArt
         return new KitAssets(body, bold, number, display, glyphs, pieces);
     }
 
-    public static Bitmap? CrestOf(string folder)
+    public static Bitmap? CrestOf(GameSource source)
     {
         try
         {
-            var texture = Bntx.Find(Zs.Read(Path.Combine(folder ?? "", "romfs", NotesPack)), Crest);
+            var texture = Bntx.Find(Zs.Read(source, NotesPack), Crest);
             return (texture.Kind == TextureKind.Bc4 ? FromMask(Crest, texture) : FromColour(Crest, texture)).Bitmap;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or ZstdSharp.ZstdException)
@@ -307,16 +304,15 @@ public sealed class KitArt
         ? e.Message
         : $"{e.GetType().Name}: {e.Message}";
 
-    static FontFamily Register(string file, string family, string romfs, byte[] dictionary)
+    static FontFamily Register(string file, string family, GameSource source, byte[] dictionary)
     {
         lock (Registered)
         {
             if (Families.TryGetValue(file, out var known))
                 return Find(known) ?? throw new InvalidDataException($"{known} is registered but not found");
         }
-        var path = Path.Combine(romfs, Scalable, file + FontSuffix);
         using var decompressor = Zs.With(dictionary);
-        return Add(file, family, Unwrap(decompressor.Unwrap(File.ReadAllBytes(path)).ToArray()));
+        return Add(file, family, Unwrap(decompressor.Unwrap(source.Read($"{Scalable}/{file}{FontSuffix}")).ToArray()));
     }
 
     public static FontFamily? Prompts(string folder, Logger log)
