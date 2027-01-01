@@ -64,7 +64,7 @@ public sealed class TimelineView : JournalPageView
         Controls.Add(_breakdown);
         Controls.Add(_eventsTitle);
         Controls.Add(_statsTitle);
-        _info = new KitInfo("Days are kept from the first time Ocarina Notes ran.");
+        _info = new KitInfo("Days come from what the game sent and from the log it keeps in its save.");
         Controls.Add(_info);
         _info.Beside(_eventsTitle);
         Controls.Add(_empty);

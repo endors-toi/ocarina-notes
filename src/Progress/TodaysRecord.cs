@@ -17,6 +17,7 @@ public sealed record RecordEntry(string Key, DateTime Time, string Text, EntryKi
     public DayRecord? Record { get; init; }
     public string Type { get; init; } = "";
     public string Target { get; init; } = "";
+    public bool FromSave { get; init; }
 }
 
 public sealed record ScarecrowSong(string Scarecrow, KeptUpload Upload, byte[] Notes, DateTime Since, bool Taught);
@@ -82,9 +83,9 @@ public static class TodaysRecord
         ["navi_talk_count_total"] = "Talks with Navi"
     };
 
-    public static IReadOnlyList<RecordEntry> Build(DocumentStore store, Uploads uploads, MessageNames names, HistoryNames history, GossipState quests, IReadOnlyList<TotalsReading> totals, Logger log)
+    public static IReadOnlyList<RecordEntry> Build(DocumentStore store, Uploads uploads, MessageNames names, HistoryNames history, GossipState quests, IReadOnlyList<TotalsReading> totals, PlayEvents played, Logger log)
     {
-        var entries = Events(store, uploads, names, quests, totals, log);
+        var entries = Events(store, uploads, names, quests, totals, played, log);
         foreach (var day in DailyHistory.Days())
         {
             DayRecord? record = null;
@@ -97,12 +98,12 @@ public static class TodaysRecord
                 log.Write($"History: {day:yyyy-MM-dd}'s record could not be built: {e.GetType().Name}: {e.Message}");
             }
             if (record is not null)
-                entries.Add(new RecordEntry($"day:{day:yyyy-MM-dd}", day, DayText, EntryKind.Day, null, $"{record.Entries} entr{(record.Entries == 1 ? "y" : "ies")} the game sent") { Record = record });
+                entries.Add(new RecordEntry($"day:{day:yyyy-MM-dd}", day, DayText, EntryKind.Day, null, $"{record.Entries} entr{(record.Entries == 1 ? "y" : "ies")} the game recorded") { Record = record });
         }
         return entries;
     }
 
-    public static List<RecordEntry> Events(DocumentStore store, Uploads uploads, MessageNames names, GossipState quests, IReadOnlyList<TotalsReading> totals, Logger log)
+    public static List<RecordEntry> Events(DocumentStore store, Uploads uploads, MessageNames names, GossipState quests, IReadOnlyList<TotalsReading> totals, PlayEvents played, Logger log)
     {
         var entries = new List<RecordEntry>();
         var paired = new HashSet<string>(StringComparer.Ordinal);
@@ -158,6 +159,7 @@ public static class TodaysRecord
             }
         }
         entries.AddRange(SongChanges(songs, owners));
+        entries.AddRange(played.Build(names, totals, PlayFigures.Written(entries)));
         return entries;
     }
 
@@ -306,7 +308,7 @@ public static class TodaysRecord
         return null;
     }
 
-    static string PhotoText(string type, string target, MessageNames names)
+    internal static string PhotoText(string type, string target, MessageNames names)
     {
         var name = target.Length == 0 ? "" : Subject(type, target, names);
         if (!PhotoTexts.TryGetValue(type, out var template))

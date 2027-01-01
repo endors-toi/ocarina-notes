@@ -10,7 +10,7 @@ public sealed record DaySection(string Heading, long? Total, IReadOnlyList<DayLi
 public sealed class DayRecord
 {
     public const string Empty = "Nothing this record counts happened yet.";
-    public const string Footer = "Counted from what the game sent while Ocarina Notes was running.";
+    public const string Footer = "Counted from what the game sent and from the log it keeps in its save.";
     public const string Deposited = "Rupees deposited";
 
     DayRecord(DateTime day, int entries, IReadOnlyList<DaySection> sections, long enemies, long rupees)

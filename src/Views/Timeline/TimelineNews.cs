@@ -5,6 +5,7 @@ public sealed class TimelineNews : IDisposable
     const int GatherMs = 500;
     const int SettleCheckMs = 500;
     static readonly TimeSpan Settle = TimeSpan.FromSeconds(5);
+    readonly DateTime _started = DateTime.Now;
 
     readonly Func<IReadOnlyList<RecordEntry>> _build;
     readonly SynchronizationContext _ui;
@@ -90,6 +91,8 @@ public sealed class TimelineNews : IDisposable
         foreach (var entry in entries.Where(e => e.Kind != EntryKind.Day).OrderBy(e => e.Time))
         {
             if (!_seen.Add(entry.Key))
+                continue;
+            if (entry.FromSave && entry.Time < _started)
                 continue;
             if (entry.Upload is null)
                 Tell(entry);

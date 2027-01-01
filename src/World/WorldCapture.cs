@@ -267,7 +267,7 @@ public sealed class WorldCapture : IDisposable
     {
         rows = new List<HistoryRow>();
         foreach (var day in new[] { change.Date.AddDays(-1), change.Date })
-            rows.AddRange(DailyHistory.Read(day, out _));
+            rows.AddRange(DailyHistory.Read(day, out _).Where(r => !r.FromSave));
         rows.Sort((a, b) => a.Time.CompareTo(b.Time));
         var left = rows.LastOrDefault(r => r.Type == StageChange && r.H1 == Museum && r.Time <= change);
         var bounds = new[] { left?.Time, loaded is { } load && load <= change ? load : null }.OfType<DateTime>().ToList();

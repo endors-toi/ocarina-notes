@@ -362,7 +362,7 @@ public sealed class PlayDataBar : Control
         _strip = new KitStrip(this, HitAt, Pick);
         SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
         BackColor = Kit.Body;
-        Info = new KitInfo("Totals are the game's own. Details count only while Ocarina Notes runs.", false);
+        Info = new KitInfo("Totals are the game's own. Details come from what the game sent and from the log it keeps in its save.", false);
         _previous = new KitIconButton(KitGlyph.Previous, "Earlier period") { BackColor = Kit.Body, Enabled = false };
         _previous.Click += (_, _) => Step?.Invoke(-1);
         _next = new KitIconButton(KitGlyph.Next, "Later period") { BackColor = Kit.Body, Enabled = false };

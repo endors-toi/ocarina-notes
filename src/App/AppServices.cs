@@ -10,6 +10,7 @@ public sealed record AppServices(
     Uploads Uploads,
     MessageNames Names,
     HistoryNames History,
+    PlayEvents Played,
     SceneData Scenes,
     MapCatalog Maps,
     PlayClock Play,
