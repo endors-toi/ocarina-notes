@@ -11,7 +11,10 @@ public sealed record RunEvidence(
     Func<ModFolder, SeedFacts?> Facts,
     Func<ModFolder, IReadOnlySet<uint>> Rows,
     IReadOnlyDictionary<ulong, string?> VanillaChests,
-    GameDataTable Table);
+    GameDataTable Table)
+{
+    public bool PacksUnread { get; init; }
+}
 
 public sealed record ChestVerdict(int Opened, int Disagree);
 
@@ -74,6 +77,10 @@ public static class RunJudge
         var refused = loaded.Where(m => m.Verdict == ModVerdict.NotAllowed).ToList();
         if (refused.Count > 0)
             return (new RunInfo(RunKind.Modded, RunReason.ModNotAllowed, now) { Mods = refused.Select(m => m.Shown).ToArray() }, lines);
+        if (evidence.Sessions.Any(s => s.Cheats && states.Any(s.Wrote)))
+            return (new RunInfo(RunKind.Modded, RunReason.CheatsOn, now), lines);
+        if (evidence.PacksUnread && Unread(evidence, states, now) is { Count: > 0 } packed)
+            return (new RunInfo(RunKind.Modded, RunReason.ModNotAllowed, now) { Mods = packed }, lines);
         if (evidence.Multiworld)
             return (new RunInfo(RunKind.Seeded, RunReason.Multiworld, now), lines);
         if (newest is null)
@@ -126,14 +133,22 @@ public static class RunJudge
         return (new RunInfo(RunKind.Vanilla, loaded.Any(m => m.Verdict == ModVerdict.Allowed) ? RunReason.AllowedMods : RunReason.NoMods, now), lines);
     }
 
+    static IEnumerable<string> Named(RunEvidence evidence, IReadOnlyList<RunState> states) =>
+        evidence.Sessions.Where(s => (s.Live && evidence.Played) || states.Any(s.Wrote)).SelectMany(s => s.Mods);
+
+    static List<string> Unread(RunEvidence evidence, IReadOnlyList<RunState> states, DateTime now) =>
+        Named(evidence, states).Where(n => !evidence.Mods.Any(m => Is(m, Bare(n))) && SeedNamed(n, evidence.Mods, now) is null)
+            .Select(Bare).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+
+    static bool Is(ModFolder mod, string bare) =>
+        string.Equals(Bare(mod.Name), bare, StringComparison.OrdinalIgnoreCase) || (mod.Id is { } id && string.Equals(Bare(id), bare, StringComparison.OrdinalIgnoreCase));
+
     static List<ModFolder> Loaded(RunEvidence evidence, IReadOnlyList<RunState> states)
     {
-        var names = evidence.Sessions
-            .Where(s => (s.Live && evidence.Played) || states.Any(s.Wrote))
-            .SelectMany(s => s.Mods)
+        var names = Named(evidence, states)
             .Select(Bare)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
-        return evidence.Mods.Where(m => names.Contains(Bare(m.Name))).DistinctBy(m => Bare(m.Name), StringComparer.OrdinalIgnoreCase).ToList();
+        return evidence.Mods.Where(m => names.Any(n => Is(m, n))).DistinctBy(m => Bare(m.Name), StringComparer.OrdinalIgnoreCase).ToList();
     }
 
     static RunInfo? Played(RunEvidence evidence, IReadOnlyList<RunState> states, DateTime now)
@@ -154,7 +169,7 @@ public static class RunJudge
     static RunInfo? SeedNamed(string loaded, IReadOnlyList<ModFolder> mods, DateTime now)
     {
         var bare = Bare(loaded);
-        if (mods.FirstOrDefault(m => m.Seed is not null && string.Equals(Bare(m.Name), bare, StringComparison.OrdinalIgnoreCase)) is { Seed: { } seed } mod)
+        if (mods.FirstOrDefault(m => m.Seed is not null && Is(m, bare)) is { Seed: { } seed } mod)
             return new RunInfo(RunKind.Seeded, seed.Multiworld ? RunReason.Multiworld : RunReason.SeedPlayed, now)
             {
                 Seed = seed.Seed,
@@ -174,7 +189,7 @@ public static class RunJudge
     {
         if (kept is null || fresh is null)
             return fresh ?? kept;
-        if (fresh.Why == RunReason.ModNotAllowed && kept.Why != RunReason.ModNotAllowed)
+        if (fresh.ForGood && !kept.ForGood)
             return fresh;
         if (kept.Why == RunReason.SeedPlayed && fresh.Why == RunReason.SeedPlayed)
             return fresh;

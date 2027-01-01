@@ -8,6 +8,7 @@ public sealed class RunWatch : IDisposable
     static readonly TimeSpan Poll = TimeSpan.FromSeconds(5);
     const string Backups = "save-backup";
     const string SaveFolder = "save";
+    const int BackupDepth = 4;
 
     readonly Logger _log;
     readonly Config _config;
@@ -16,6 +17,7 @@ public sealed class RunWatch : IDisposable
     readonly Installer _installer;
     readonly SaveTrail _trail;
     readonly ModCatalog _mods;
+    readonly CheatWatch _cheats;
     readonly SemaphoreSlim _busy = new(1, 1);
     readonly System.Threading.Timer _timer;
     readonly object _lock = new();
@@ -40,7 +42,8 @@ public sealed class RunWatch : IDisposable
         _data = data;
         _installer = installer;
         _trail = trail;
-        _mods = new ModCatalog(log, () => config.GameFolder, () => config.TestMods);
+        _mods = new ModCatalog(log, () => config.GameFolder, () => config.Place.Mods, () => config.Files, () => config.TestMods);
+        _cheats = new CheatWatch(log, Path.Combine(DataDir.Notes, "cheats.json"));
         _timer = new System.Threading.Timer(_ => Tick(), null, Timeout.Infinite, Timeout.Infinite);
         _liveChanged = _ =>
         {
@@ -78,9 +81,11 @@ public sealed class RunWatch : IDisposable
     void Tick()
     {
         var game = _installer.GameProcess(_config.GameFolder);
-        if (TriforceFiles.Playing(_config.GameFolder, FileOf(_config.GameFolder, _trail, game?.Id)))
+        if (_config.OnTriforce && TriforceFiles.Playing(_config.GameFolder, FileOf(_config.GameFolder, _trail, game?.Id)))
             Live.Refresh();
         var started = game is not null && game != _game;
+        if (game is { } playing && _cheats.Look(_config.Place, playing))
+            Soon();
         if (game is null && _closing)
             GameClosed?.Invoke();
         _closing = game is null && _game is not null;
@@ -114,7 +119,7 @@ public sealed class RunWatch : IDisposable
             }
             var mods = _mods.Read();
             var active = _library.Active?.Id;
-            var sessions = GameSessions.Read(_config.GameFolder, _game?.Id, _trail.Runs());
+            var sessions = _cheats.Mark(_config.Place, GameSessions.Read(_config.Place, _game?.Id, _trail.Runs()));
             foreach (var save in _library.Saves)
             {
                 if (!save.HasCopy)
@@ -141,9 +146,9 @@ public sealed class RunWatch : IDisposable
         var states = States(save, table);
         var id = save.PlayId ?? states.Where(s => s.Slot.Saved is not null).MaxBy(s => s.Slot.Saved)?.Slot.PlayId;
         var known = kept is not null && kept.PlayId == id ? kept : null;
-        if (known is { Why: RunReason.ModNotAllowed })
+        if (known is { ForGood: true })
             return;
-        var evidence = new RunEvidence(states, sessions, played, Multiworld(save), mods, _mods.Facts, _mods.Rows, _mods.VanillaChests(), table);
+        var evidence = new RunEvidence(states, sessions, played, Multiworld(save), mods, _mods.Facts, _mods.Rows, _mods.VanillaChests(), table) { PacksUnread = _config.Selected.Family == PortFamily.Profile };
         var (fresh, lines) = RunJudge.Decide(evidence, DateTime.Now);
         if (RunJudge.Settle(known, fresh) is { } run)
         {
@@ -183,7 +188,7 @@ public sealed class RunWatch : IDisposable
             return true;
         if (save.Id != _library.Active?.Id || Live.Current is not { } live)
             return false;
-        var root = TriforceFiles.EffectiveRoot(_config.GameFolder);
+        var root = _config.Place.UserRoot;
         return RunJudge.Markers.Any(m => SaveLibrary.Marked(live.Folder, m) is not null || (root.Length > 0 && File.Exists(Path.Combine(root, m))));
     }
 
@@ -215,17 +220,11 @@ public sealed class RunWatch : IDisposable
         if (newest is not null && save.Profile is { Length: > 0 } profile && _config.GameFolder.Length > 0)
         {
             var others = _library.Saves.Where(s => s.Id != save.Id).ToList();
-            for (var number = 1; number <= TriforceFiles.Count; number++)
+            foreach (var (number, sets) in Sets(profile))
             {
-                var root = TriforceFiles.RootOf(_config.GameFolder, number);
-                var backups = Path.Combine(root, Backups, profile);
-                var sets = new List<string> { Path.Combine(root, SaveFolder, profile) };
-                if (Directory.Exists(backups))
-                    sets.AddRange(Directory.EnumerateDirectories(backups));
                 foreach (var set in sets)
-                    for (var i = 0; i < SaveSet.SlotCount; i++)
+                    foreach (var folder in SaveSet.SlotFolders(set))
                     {
-                        var folder = Path.Combine(set, SaveSet.SlotName(i));
                         if (id is null || Found(folder, table, id.Value) is not { Saved: not null } slot)
                             continue;
                         if (files.TryGetValue(slot.Hash, out var at))
@@ -245,6 +244,29 @@ public sealed class RunWatch : IDisposable
         lock (_lock)
             _states[save.Id] = states;
         return states;
+    }
+
+    IEnumerable<(int Number, List<string> Sets)> Sets(string profile)
+    {
+        var place = _config.Place;
+        if (place.Port != Port.Triforce)
+        {
+            var sets = new List<string> { Path.Combine(place.SaveRoot, profile) };
+            var options = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true, MaxRecursionDepth = BackupDepth, AttributesToSkip = FileAttributes.ReparsePoint };
+            foreach (var backups in place.Backups.Where(Directory.Exists))
+                sets.AddRange(Directory.EnumerateDirectories(backups, profile, options).Where(SaveSet.IsSave));
+            yield return (1, sets);
+            yield break;
+        }
+        for (var number = 1; number <= TriforceFiles.Count; number++)
+        {
+            var root = TriforceFiles.RootOf(_config.GameFolder, number);
+            var backups = Path.Combine(root, Backups, profile);
+            var sets = new List<string> { Path.Combine(root, SaveFolder, profile) };
+            if (Directory.Exists(backups))
+                sets.AddRange(Directory.EnumerateDirectories(backups));
+            yield return (number, sets);
+        }
     }
 
     SaveSlot? Found(string folder, GameDataTable table, uint id)

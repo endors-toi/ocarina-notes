@@ -47,7 +47,7 @@ public sealed class WorldView : JournalPageView
     static readonly string[] CountLists = { "Treasure chests opened", "Pieces of Heart found", "Gold Skulltulas defeated", "Dungeon rooms explored", "Kinds of enemies defeated" };
     static readonly string[] CountTotals = { "defeat_total", "death_times", "rupee_total", "pots_broken_total", "roll_count_total", "sword_swing_count_total" };
     public const string HeroesInfo = "Heroes of Time are the playthroughs shared from around your percent, anonymous and never ranked. Published nightly at 06:17 UTC.";
-    public const string HallInfo = "Published nightly at 06:17 UTC from shared Triforce playthroughs. Leaderboards rank witnessed records.";
+    public const string HallInfo = "Published nightly at 06:17 UTC from shared playthroughs. Leaderboards rank witnessed records.";
 
     readonly WorldService _world;
     readonly MessageNames _names;
@@ -429,6 +429,7 @@ public sealed class WorldView : JournalPageView
         { Kind: RunKind.Seeded } => (RunMark.Seeded, "Your run is seeded. The heroes here played the unshuffled game, so expect to stand apart."),
         { Kind: RunKind.Modded, Why: RunReason.ModNotAllowed, Mods.Count: > 0 } modded => (RunMark.Modded,
             $"Your run is played with mods that change the game ({string.Join(", ", modded.Mods)}). The heroes here played it unmodded, so expect to stand apart."),
+        { Kind: RunKind.Modded, Why: RunReason.CheatsOn } => (RunMark.Modded, "Your run was played with the port's cheats on. The heroes here played without them, so expect to stand apart."),
         { Kind: RunKind.Modded } => (RunMark.Modded, "Your run carries changes no installed mod explains. The heroes here played the game unchanged, so expect to stand apart."),
         _ => (RunMark.None, null)
     };

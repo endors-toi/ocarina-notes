@@ -20,7 +20,8 @@ public enum RunReason
     SeedUnknown,
     Multiworld,
     ModNotAllowed,
-    RowsUnexplained
+    RowsUnexplained,
+    CheatsOn
 }
 
 public sealed record RunInfo(RunKind Kind, RunReason Why, DateTime Decided)
@@ -43,7 +44,9 @@ public sealed record RunInfo(RunKind Kind, RunReason Why, DateTime Decided)
 
     public string? SeedId => Kind == RunKind.Seeded && Settings is { Length: > 0 } settings && Seed is { Length: > 0 } seed ? Id(settings + "\n" + seed) : null;
 
-    public bool Settled => Why is RunReason.ModNotAllowed or RunReason.SeedPlayed;
+    public bool Settled => Why is RunReason.ModNotAllowed or RunReason.CheatsOn or RunReason.SeedPlayed;
+
+    public bool ForGood => Why is RunReason.ModNotAllowed or RunReason.CheatsOn;
 
     public bool SameSeed(RunInfo other) => string.Equals(Seed, other.Seed, StringComparison.Ordinal) && string.Equals(Settings, other.Settings, StringComparison.Ordinal);
 

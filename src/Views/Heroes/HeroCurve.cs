@@ -148,6 +148,9 @@ public sealed class HeroCurve : Control
     Flight[] _flights = Array.Empty<Flight>();
     Flight? _ownFlight;
     double _landAt = -10;
+    double _pace = 1;
+    double _paceBase;
+    double _paceFrom;
 
     public event Action? IntroPlayed;
 
@@ -186,7 +189,20 @@ public sealed class HeroCurve : Control
 
     int S(int value) => LogicalToDeviceUnits(value);
 
-    double Now => _clock.Elapsed.TotalSeconds;
+    double Now => _paceBase + (_clock.Elapsed.TotalSeconds - _paceFrom) * _pace;
+
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    public double Pace
+    {
+        get => _pace;
+        set => (_paceBase, _paceFrom, _pace) = (Now, _clock.Elapsed.TotalSeconds, value);
+    }
+
+    public void SkipIntro()
+    {
+        if (Playing)
+            Finish(CurveArea);
+    }
 
     bool Waiting => !_introDone;
 
