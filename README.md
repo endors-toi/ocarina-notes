@@ -2,7 +2,8 @@
 
 ## What it is
 
-Ocarina Notes brings **ZELDA NOTES** back to life on **Triforce**, the PC port of Ocarina of Time.
+Ocarina Notes brings **ZELDA NOTES** back to life on the PC ports of Ocarina of Time: **Triforce**,
+**Longshot**, **Hookshot**, **HeyListen**, **Project ReLink** and **Ocarina Reborn**.
 
 The game was made to talk to the ZELDA NOTES phone app: it reports where Link is, what you find,
 the photos it takes, your records and your progress. On PC, nothing answers. Ocarina Notes runs a
@@ -13,10 +14,15 @@ game's own words and art.
 ## Requirements
 
 - Windows 10 or 11, 64-bit.
-- **Triforce**, built from the game version Ocarina Notes supports. Ocarina Notes checks the game
-  when it installs and when the game starts, and tells you if your game is a different version.
-- **Port updates.** Ocarina Notes does not tie you to one Triforce version. After a Triforce update,
-  any feature the update affects turns itself off, and **Settings → Game** shows which, one line
+- **One of the ports above**, built from the game version Ocarina Notes supports. Ocarina Notes
+  checks the game when it installs and when the game starts, and tells you if your game is a
+  different version.
+- **Which ports are tested.** Ocarina Notes fully works on **Triforce** and **Longshot**. It is
+  built to work across the whole Hookshot family, but only those two have been tested. On any other
+  port, the bridge checks the port when it starts, and if anything doesn't match it does nothing and
+  the game runs as usual.
+- **Port updates.** Ocarina Notes does not tie you to one version of a port. After an update, any
+  feature the update affects turns itself off, and **Settings → Your game** shows which, one line
   per feature: *Zelda Notes connection*, *Photo on request*, *Loaded save* and *Card reader*.
   Everything read from your save keeps working.
 
@@ -27,39 +33,58 @@ game's own words and art.
    it landed. It is a setup, and it writes nothing beside itself.
 2. **SmartScreen** will warn you, because the executable isn't signed. Click **More info**, then
    **Run anyway**.
-3. Ocarina Notes looks for Triforce by itself. If it can't find it, press **Browse…** and pick the
-   folder that holds `Triforce.exe`.
-4. Press **Install Ocarina Notes**. It creates an `ocarina_notes` folder inside your Triforce
-   folder, copies itself there and starts from there. You choose whether it adds a Start menu
-   entry and a Desktop shortcut.
+3. Ocarina Notes looks for every port on your PC by itself, and lists each one it finds with a
+   switch, all on: each port switched on gets the bridge. If one is missing, press **Browse…** and
+   pick its folder.
+4. Press **Install Ocarina Notes**. **With Triforce,** it creates an `ocarina_notes` folder inside
+   your Triforce folder, copies itself there and starts from there. **Without Triforce,** it asks
+   for a folder of its own, and proposes one under your user's *Programs* folder. You choose whether
+   it adds a Start menu entry and a Desktop shortcut.
 5. The **Welcome** pages explain where Ocarina Notes gets its information: your save, the game's
    live ZELDA NOTES conversation, and what Ocarina Notes keeps itself from the day you install it.
    They also ask about **Global Play Data**, with sharing **switched on**. If you leave it on, your
    play is shared (see *What leaves your PC*). Turn it off there, or later in Settings, to keep
    everything on your PC.
-6. Start the game, open **Options** and turn **ZELDA NOTES** on.
+6. Start the game, open **Options** and turn **ZELDA NOTES** on. On Longshot and Project ReLink,
+   do it in each profile you play.
 
 You can delete the download afterwards. If you run it again, it opens the installed Ocarina Notes,
 or updates it if the download is newer.
 
-**What Ocarina Notes adds to your Triforce folder:**
+**Several ports on one PC.** Ocarina Notes follows the port you play. When a port's game starts,
+Ocarina Notes moves to it and says so; with none running, it stays with the one you played last.
+Each port's play is recorded in that port's save, like any other. A port found later is added
+from **Settings → Your game**, with **Add…**, and its **Install** gives it the bridge.
 
-- the `ocarina_notes` folder, holding the companion and all of its data;
-- `winhttp.dll` beside `Triforce.exe`, the bridge that lets the game reach Ocarina Notes;
-- card files in the `amiibo` folder, when you put a card on the reader. The folder is created if it
-  doesn't exist yet.
+- **The game's files.** Ocarina Notes shows the game's own art, names, maps and sounds, read from
+  your install while it runs: a port's `romfs` folder, or the game's `.nup` where a port keeps only
+  that, as Longshot and Project ReLink do. **Settings → Your game** shows which it reads, and
+  **Browse…** picks another.
+- **Cards** work on every port, and are read by the game on Triforce only for now.
+- **Saves** are put into Triforce's files only. A save from another port is kept in the library
+  and can be put into Triforce.
+
+**What Ocarina Notes adds to a port's folder:**
+
+- `winmm.dll` beside the port's game, the bridge that lets the game reach Ocarina Notes, and its
+  settings in an `ocarina_notes` folder beside it;
+- in Triforce's folder, when Ocarina Notes lives there, that `ocarina_notes` folder also holds the
+  companion and all of its data;
+- in Triforce's folder, card files in the `amiibo` folder, when you put a card on the reader. The
+  folder is created if it doesn't exist yet.
 
 ## Your data
 
-- Everything lives in `<Triforce>\ocarina_notes\`, beside the installed companion. If you move your
-  Triforce folder, launch Ocarina Notes once from the new place and it follows.
+- Everything lives beside the installed companion: in `<Triforce>\ocarina_notes\`, or in the
+  folder you chose. If you move that folder, launch Ocarina Notes once from the new place and it
+  follows.
 - That folder holds:
   - the stand-in's own certificate authority and identity;
   - what the game sent;
   - the library of your saves, with each save's own data;
   - Ocarina Notes' own counts and records.
 - **Your saves are read, never changed.** The Save Manager in the **Saves** view only writes a save
-  when you put one into a Triforce file. It does that only while the game is closed, and it keeps
+  when you put one into a Triforce file, so it writes none on a PC without Triforce. It does that only while the game is closed, and it keeps
   the save it replaces, both in its library and in the file's own backups.
 
 ## What leaves your PC
@@ -96,7 +121,8 @@ Global Play Data is all or nothing: **Share my play data** in Settings turns it 
 - **Seeded and modded runs are marked, not turned away.** In Heroes of Time they show as marked
   lights, kept out of the figures drawn from unmodded play. On the leaderboards every run's
   records rank together; a modded run's are marked, and a seeded run's are not, since it fights
-  the Hall with the game's own loadout. The top 3 of every board read **Unverified** until they
+  the Hall with the game's own loadout. **A save played with a port's built-in cheats on** (*Enable
+  cheats* or *Debug tools* in its options) is marked modded from then on. The top 3 of every board read **Unverified** until they
   have been checked by hand.
 - **How long it is kept.** The service deletes what it received after 90 days.
 - **Withdraw.** Turning sharing off withdraws. Everything your install sent is deleted, and
@@ -115,20 +141,22 @@ it's used.
 
 ## Removing Ocarina Notes completely
 
-1. **Turn ZELDA NOTES off in the game's Options first.** Without Ocarina Notes, Triforce can't start
-   the game while that option is on. Ocarina Notes warns you if it's still on.
-2. If sharing is on, **withdraw** by turning it off in Settings.
-3. Close the game, then press **Uninstall** in **Settings → Game**, or uninstall **Ocarina Notes**
-   from Windows' *Installed apps*. Both do the same thing:
-   - They remove the bridge and the card files. They also remove everything
+1. If sharing is on, **withdraw** by turning it off in Settings.
+2. Close the game, then press **Uninstall** under Triforce in **Settings → Your game**, or
+   **Uninstall Ocarina Notes** there when it lives in a folder of its own, or uninstall **Ocarina
+   Notes** from Windows' *Installed apps*. They all do the same thing:
+   - They switch ZELDA NOTES off in the game's options of every port that has the bridge, wherever
+     it's on. Without Ocarina Notes, the game may not start while that option is on. Nothing else
+     in your saves is changed.
+   - They remove the bridge from every port, and the card files. They also remove everything
      Windows holds for Ocarina Notes: its shortcuts, its *Installed apps* entry and Start with
      Windows.
-   - They check that your Triforce folder matches exactly what it was before Ocarina Notes was
+   - They check that each port's folder matches exactly what it was before Ocarina Notes was
      installed.
    - They **keep or delete what Ocarina Notes collected**, as you choose. If sharing is on and
      the withdrawal isn't confirmed, the uninstaller won't delete your sharing key.
 
-Data you keep is picked up again if you later install Ocarina Notes into the same Triforce folder.
+Data you keep is picked up again if you later install Ocarina Notes into the same folder.
 
 ## Building from source
 

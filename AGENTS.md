@@ -9,8 +9,9 @@ where it is used.
 
 ## What it is
 
-Ocarina Notes brings ZELDA NOTES back to life on **Triforce**, a PC port of Ocarina of Time. The
-game already talks: it takes photos, writes a daily report, tracks its progress lists and expects
+Ocarina Notes brings ZELDA NOTES back to life on the PC ports of Ocarina of Time of the Hookshot
+family: **Triforce**, where it lives when the PC has it, and Longshot, Hookshot, HeyListen, Project
+ReLink and Ocarina Reborn. The game already talks: it takes photos, writes a daily report, tracks its progress lists and expects
 a phone app at the other end. On PC nobody answers. Ocarina Notes answers on the player's own PC
 and shows what the game says.
 
@@ -18,20 +19,22 @@ It has **three parts and one direction of trust**. The game is the authority, an
 accommodates it.
 
 ```
-Triforce (the game) ──► the proxy ──► the stand-in ──► the companion's views
+the port (the game) ──► the proxy ──► the stand-in ──► the companion's views
                         native\       src\StandIn       src\Journal, src\Views
                                             ▲
 the game's save files ──► src\Save ─────────┘
 ```
 
-- **The proxy** is a native `winhttp.dll` beside `Triforce.exe`. It forwards every WinHTTP call to
-  Windows' own copy, revives the system services the game expects of a console (network, sockets,
+- **The proxy** is a native `winmm.dll` beside the runtime of each port it serves. It forwards every call to
+  Windows' own copy, the port's sound among them, revives the system services the game expects of a console (network, sockets,
   TLS, account, clock, random numbers) and points them at loopback. It is a pipe: it holds no
   knowledge of the protocol.
 - **The stand-in** is a local server inside the companion that plays Nintendo's service and the
   phone app: gRPC over HTTP/2 with TLS, on loopback only. All protocol knowledge lives here.
 - **The companion** is the Windows tray app the player sees. It hosts the stand-in, reads the save,
-  and shows everything in one window, the Journal.
+  and shows everything in one window, the Journal. It **follows one port** for its whole life: the
+  one whose game runs, otherwise the one whose live save holds the newest slot. Another port's game
+  starting moves it there by a restart, and that port's play is recorded in its own save.
 
 **The save comes first.** What a view shows of the game starts from the save the game wrote. The
 live session updates that state until the next load. What Ocarina Notes tracks by itself is kept
@@ -47,10 +50,12 @@ These are not preferences. A change that breaks one is not merged, however well 
 - **No game file, art, sound or text in the repository or the build.** Everything of the game's is
   read at run time from the player's own install, read-only. A piece that cannot be read is drawn
   plain.
-- **The install is additive.** No file of Triforce's is changed. Install records what it adds, and
+- **The install is additive.** No file of a port's install is changed. Install records what it adds, and
   uninstall removes exactly that and proves the folder matches. The one thing written beside it is
   a whole save, by the Save Manager, while the game is closed and after the save it replaces is
-  kept. The contents of a save are never edited.
+  kept, and only into Triforce. The contents of a save are never edited, with one exception: uninstall switches ZELDA NOTES
+  off in the option saves of the port it leaves, after keeping them, because without Ocarina Notes
+  the game may not start while it is on.
 - **The game's behavior stays its own.** Hooks revive system services. They never change the game's
   logic, its limits or what it asks for. Once a day means once a day.
 - **No hardcoded runtime address.** A hook names its target by symbol, resolved when the game
@@ -70,11 +75,13 @@ C and a little assembly, built by `build.ps1` with MSVC and embedded in the comp
 resource. The companion writes it into the install.
 
 - **`proxy.c`** is the entry point: it reads the settings the companion wrote, opens the log and
-  installs the hooks. **`forward.c`** and **`lazy.asm`** resolve Windows' own `winhttp.dll` at the
+  installs the hooks. **`forward.c`** and **`lazy.asm`** resolve Windows' own `winmm.dll` at the
   first call of each export, so the build carries no path of the machine it was built on.
 - **`hooks.c`** holds the one table of hooks and installs them. **`coff.c`** resolves a target from
-  the runtime's symbol table, and **`guest.c`** places a symbol the game's own modules export and
-  checks that the game is the build the proxy knows.
+  the runtime's symbol table, and **`guest.c`** checks that the runtime is one the proxy serves and
+  that the game is the build it knows, from the `main` beside the runtime or from the id the
+  companion read out of the port's game file. `tools\portcheck.ps1` runs the same checks over an
+  executable without starting it.
 - The services are one file each: **`net.c`** (sockets), **`resolve.c`** (name resolution),
   **`ssl.c`** (TLS on Windows SChannel), **`curl.c`**, **`account.c`**, **`clock.c`**,
   **`random.c`** and **`system.c`** (network availability and the trust store).
@@ -102,19 +109,19 @@ its controls. Views are reached through the Journal alone.
 | Folder | Its job | Owning types |
 |---|---|---|
 | `App` | Start-up, the tray, setup and the Welcome wizard, settings, the data folder, the log, updates | `Program` and `Launch` start it; `TrayApp` builds every service and owns their lifetime; `AppServices` hands them to the Journal; `Config` is the settings file; `DataDir` is the data folder's layout, and which save's folder is in use; `Features` is the release dial |
-| `Install` | Finding Triforce, installing and uninstalling, and what the port supports | `Installer` does both halves; `Manifest` is the record that lets uninstall prove itself; `Installation` is the installed copy's own place; `PortSupport` reads the proxy's log into feature lines |
-| `GameFiles` | Readers of the install's formats, and the few writers the pause tab needs | One type per format (`Byml`, `Sarc`, `Bntx`, `Bfres`, `Astc`, `Bwav`…); `GameDataTable` types the save; `MessageNames` and `SceneData` turn the game's ids into its own words; `InstallLoad` loads one in the background and reloads it when the folder changes |
+| `Install` | Finding the ports, following one, installing and uninstalling the bridge, and what a port supports | `Port` is the table of the ports the bridge serves, and a `PortPlace` (`TriforcePlace`, `UserPlace`, `ProfilePlace`) answers where one keeps its saves, logs, mods, options and game files; `PortScan` finds them on the drives and among running processes; `Following` works out the followed port at launch; `Installer` does both halves of the bridge; `Manifest` is the record that lets uninstall prove itself; `Installation` is the installed copy's own home, in Triforce's folder or a folder of its own; `PortSupport` reads the proxy's log into feature lines |
+| `GameFiles` | Readers of the game's formats, and the few writers the pause tab needs | `GameSource` is where the game's files are read from, a `romfs` folder (`FolderFiles`) or the player's `.nup` in place (`NupFiles`), and every read of a game file goes through it, never through a path; one type per format (`Byml`, `Sarc`, `Bntx`, `Bfres`, `Astc`, `Bwav`…); `GameDataTable` types the save; `MessageNames` and `SceneData` turn the game's ids into its own words; `InstallLoad` loads one in the background and reloads it when the source changes |
 | `Kit` | The visual identity: colors, faces, ornaments and every shared control | `Kit` draws; `KitArt` and `StudioArt` read the game's UI art; `KitModal` is every dialog; `KitHover` and `KitStrip` own hit-testing; `SpendArm` is the one way a rupee spend is confirmed |
 
 ### The systems
 
 | Folder | Its job | Owning types |
 |---|---|---|
-| `Save` | Reading the game's save whole, and the library of saves | `SaveFile`, `SaveSlot` and `SaveSet` read; `LiveSave` watches the port's save; `SaveTrail` follows which slot the game reads and writes, from the proxy's log; `SaveLibrary` keeps the saves and recognizes them; `SaveKeeper` follows the one being played and decides what goes into Triforce, and `TriforceSaves` is the only type that writes there |
-| `StandIn` | The service: transport, routing, answers, what the game wrote | `Standin` hosts it; `Dispatch` routes a gRPC path to its handler; `NplnServices`, `AuthService` and `AngelService` answer; `MapSync` speaks the phone app's side; `CurrentGame` is **the loaded slot's state every view reads**; `KeptState` is what outlives a restart |
-| `Progress` | What the save and the session mean: completion, totals, medals, finds, the day's tally | `GameProgress`, `PlayTotals`, `PlayFigures`, `PlayClock`, `HallRecords`, `HistoryTally`, `TodaysRecord`, `Quests` |
+| `Save` | Reading the game's save whole, and the library of saves | `SaveFile`, `SaveSlot` and `SaveSet` read; `LiveSave` watches the followed port's save; an `ISavePort` is one port's saves, and `ZeldaNotesSwitch` reads and, at uninstall only, switches off ZELDA NOTES in a port's option saves; `SaveTrail` follows which slot the game reads and writes, from the proxy's log, keeping each run with its port; `PlayLog` reads the play log the game keeps in its save, and `PlayLogKeeper` adds what the session did not hear to each save's history; `SaveLibrary` keeps the saves and recognizes them; `SaveKeeper` follows the one being played and decides what goes into Triforce, and `TriforceSaves` is the only type that writes there |
+| `StandIn` | The service: transport, routing, answers, what the game wrote | `Standin` hosts it; `Dispatch` routes a gRPC path to its handler; `NplnServices`, `AuthService` and `AngelService` answer; `MapSync` speaks the phone app's side; `CurrentGame` is **the loaded slot's state every view reads**; `KeptState` is what outlives a restart; a game that is not the followed port's is refused as a second game is, until the companion moves to it |
+| `Progress` | What the save and the session mean: completion, totals, medals, finds, the day's tally | `GameProgress`, `PlayTotals`, `PlayFigures`, `PlayClock`, `HallRecords`, `HistoryTally`, `TodaysRecord`, `PlayEvents`, `Quests` |
 | `Map` | The game's maps, which places are revealed, and where Link is | `MapCatalog`, `MapTextures`, `MapReveal`, `LinkWatch` |
-| `World` | Global Play Data: what is captured, sent and fetched, and what kind of run a save is | `WorldCapture` fills `WorldOutbox`, and `WorldService` sends it and fetches the published files; `RunWatch`, `RunJudge`, `GameSessions` and `ModCatalog` prove whether a run is vanilla, seeded or modded |
+| `World` | Global Play Data: what is captured, sent and fetched, and what kind of run a save is | `WorldCapture` fills `WorldOutbox`, and `WorldService` sends it and fetches the published files; `RunWatch`, `RunJudge`, `GameSessions` and `ModCatalog` prove whether a run is vanilla, seeded or modded, from the followed port's logs, mods and cheats switch |
 | `Tab` | The pause tab: the mod built from the player's install, and its pages, which follow the views' own rules and prices | `TabMod` builds, `TabScreens` composes, `TabBlock` talks to the proxy |
 
 A figure with one meaning is computed in one place and read everywhere else. Time played and medals
@@ -161,6 +168,8 @@ Players hold data written by every release since 1.0, and no release may lose it
 - `DataDir` holds the folder's layout. A path comes from it and is never built from the program's own
   place, because the installed copy, a source build and the setup each keep their data elsewhere.
 - A file that is replaced whole goes through `AtomicFile`, so a crash leaves the old one.
+- A history row with `"src": "save"` came from the game's save, and one without it was heard live.
+  Global Play Data takes live rows only.
 
 The same holds for `protos\ocarinanotes`, the record Global Play Data sends: field numbers are
 never reused, because records already sent are still read. It carries raw data only, never a
@@ -192,8 +201,9 @@ through `vswhere`. `native\build.ps1` builds it alone.
 its data beside it, never acts as the installed copy, and uses a Global Play Data service on this
 PC instead of the live one. `service\README.md` says how to run that Worker. The judge that
 publishes the figures is private, so without it Heroes of Time has nothing to show. **Never point a
-development build at the live service.** A Release build started outside Triforce's folder is the
-setup a player downloads, and installs itself.
+development build at the live service.** A Release build started anywhere but its home, the
+`ocarina_notes` folder in Triforce's or a folder holding its settings file beside it, is the setup a
+player downloads, and installs itself.
 
 ## Checking a change
 
@@ -212,9 +222,11 @@ player asked for and what stood down, so a report can be read without a debugger
 - `TestControls` lets the proxy serve a virtual pad and the pause tab's command channel. The
   companion hands it on when it starts, and the proxy reads it when the game does.
 - `RecordsProbe` logs every change of the Hall of Fallen Foes' records.
-- `TestMods` names extra `mods` folders to read beside Triforce's own, so a run's kind can be tested
+- `TestMods` names extra `mods` folders to read beside the followed port's own, so a run's kind can be tested
   without touching the install.
 - `TestTabEnvSet` builds the pause tab with an environment set applied.
+- `TestScan` names a folder the setup searches for ports instead of the drives, so a setup can be
+  tested on a layout of copies.
 
 **`tools\drive.py`** drives the companion and the game from a script. It needs Python and
 `tools\requirements.txt`. A window is named by its title, and a place in it by fractions of its
@@ -227,7 +239,7 @@ client area, so a command holds at any size.
 | `click <title> <fx> <fy>`, `wheel <title> <fx> <fy> <notches>` | Clicks or scrolls |
 | `drag <title> <fx0> <fy0> <fx1> <fy1> <ms>` | Drags with the real cursor, which the Playground needs |
 | `press <title> <text>` | Clicks the visible control that carries that text |
-| `keys <title> <button …>` | Presses the port's buttons as its options file maps them |
+| `keys <title> <button …>` | Presses Triforce's buttons as its options file maps them |
 | `pad <button …>` | Presses them on the virtual pad: `TestControls` on, and `HOS_NO_SDL=1` in the port's `triforce_env.txt` |
 | `action <name>` | Runs a named sequence of `tools\drive-actions.json` |
 | `tab …`, `suite …` | Change, read and test the pause tab's page, while that feature is on |

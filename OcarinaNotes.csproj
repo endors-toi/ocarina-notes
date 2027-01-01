@@ -11,7 +11,7 @@
     <ApplicationIcon>app.ico</ApplicationIcon>
     <Product>Ocarina Notes</Product>
     <AssemblyTitle>Ocarina Notes</AssemblyTitle>
-    <Version>1.0.2</Version>
+    <Version>1.1.0</Version>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <SelfContained>true</SelfContained>
     <PublishSingleFile>true</PublishSingleFile>
@@ -47,11 +47,11 @@
 
   <ItemGroup>
     <NativeSource Include="native\*.c;native\*.h;native\*.asm;native\build.ps1" />
-    <EmbeddedResource Include="native\out\winhttp.dll" LogicalName="winhttp.dll" />
+    <EmbeddedResource Include="native\out\winmm.dll" LogicalName="winmm.dll" />
     <EmbeddedResource Include="icons\hole.png" LogicalName="icons.hole.png" />
   </ItemGroup>
 
-  <Target Name="BuildNative" BeforeTargets="BeforeBuild" Inputs="@(NativeSource)" Outputs="native\out\winhttp.dll">
+  <Target Name="BuildNative" BeforeTargets="BeforeBuild" Inputs="@(NativeSource)" Outputs="native\out\winmm.dll">
     <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildProjectDirectory)\native\build.ps1&quot;" />
   </Target>
 

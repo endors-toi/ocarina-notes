@@ -24,8 +24,11 @@ Small fixes are welcome as they are. For anything larger, **open an issue first*
 build something that can't be merged. The features come from Nintendo's own list of what ZELDA
 NOTES does for this game.
 
-Ocarina Notes serves **Triforce**, the one port, and the one build of the game it knows. Support for
-another port isn't planned.
+Ocarina Notes lives in **Triforce** and knows one build of the game. It fully works on Triforce and
+**Longshot**, and it is built for the whole Hookshot family (**Hookshot**, **HeyListen**, **Project ReLink**
+and **Ocarina Reborn**), but only Triforce and Longshot have been tested: a report of how another one runs is
+welcome. The card reader is Triforce's alone, and support for
+ports outside that family isn't planned.
 
 ## Building
 

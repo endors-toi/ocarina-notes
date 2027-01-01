@@ -1,5 +1,29 @@
 # Changelog
 
+## v1.1.0
+
+- **Support for more ports.** Ocarina Notes adds support for **Longshot**, **Hookshot**,
+  **HeyListen**, **Project ReLink** and **Ocarina Reborn**. Longshot has been tested and fully
+  works. On any other port, the bridge checks the port when the game starts, and if anything
+  doesn't match, it does nothing and the game runs as usual.
+- **A home of its own.** Ocarina Notes can install into a folder of its own, and suggests one for
+  you.
+- **Several ports on one PC.** Setup finds every port on your PC and bridges the ones you pick.
+  Ocarina Notes then follows the port you're playing and records each port's play in that port's
+  save. A port found later can be added from **Settings → Your game**.
+- **Game files from a `.nup`.** On ports that keep the game only as a `.nup` file, as Longshot and
+  Project ReLink do, Ocarina Notes reads the game's art, names, maps and sounds from that file.
+- **Play you didn't record.** The Timeline and My Play Data now also count play Ocarina Notes never
+  heard, read from the log the game keeps in its own save.
+- **Saves from every port.** The Saves view imports saves from every port into the library.
+- **Cheats are marked.** A save played with a port's built-in cheats on is marked modded in Global
+  Play Data, like a save played with a game-changing mod.
+- **Safer uninstall.** Uninstalling switches ZELDA NOTES off in the game's options on every bridged
+  port, so the game starts normally without Ocarina Notes. Nothing else in your saves changes.
+- **A new bridge.** The bridge is now `winmm.dll` instead of `winhttp.dll`. Updating swaps it
+  automatically the next time the game is closed.
+- **Cards** aren't read by the game on the newly supported ports yet.
+
 ## v1.0.2
 
 - **Updating no longer shows an error on restart.** Ocarina Notes now swaps in the new version only
