@@ -52,6 +52,12 @@ public sealed class SaveSlot
         return new SaveSlot(Path.GetFileName(folder), progress, caption);
     }
 
+    public static DateTime? SavedIn(string folder)
+    {
+        var path = Path.Combine(folder, CaptionFile);
+        return File.Exists(path) ? ReadCaption(SaveFile.Read(path, null)).Saved : null;
+    }
+
     public static SaveSlot ReadTemporary(string path, GameDataTable? table) =>
         new(SaveTouch.Temporary, SaveFile.Read(path, table), null, File.GetLastWriteTime(path));
 

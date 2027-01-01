@@ -38,6 +38,7 @@ public sealed class Standin
     readonly ConcurrentDictionary<CaptureFile, bool> _tapes = new();
     readonly ConcurrentDictionary<string, bool> _names = new(StringComparer.OrdinalIgnoreCase);
     readonly ConcurrentDictionary<string, bool> _connections = new(StringComparer.Ordinal);
+    readonly ConcurrentDictionary<string, bool> _strangers = new(StringComparer.Ordinal);
     readonly ConcurrentDictionary<string, int> _peers = new(StringComparer.Ordinal);
     readonly object _ownerLock = new();
     readonly Func<bool> _gameRunning;
@@ -75,7 +76,10 @@ public sealed class Standin
         Angel = new AngelService(log, auth, config.RecordsProbe);
         Angel.Register(_dispatch);
         History = new DailyHistory(log);
-        Angel.HistoryHeard += History.Take;
+        Angel.HistoryHeard += (fields, at) =>
+        {
+            History.Take(fields, at);
+        };
         var kept = new KeptState(log, DataDir.State);
         Map = new MapSync(log, services, Angel, kept, new CurrentGame(log, Angel, live, data, kept, trail, begun, DataDir.ProgressLog, DataDir.RecordsLog));
         Gossip = new GossipQuests(log, config, services, Map, Documents, new GamePhoto(log, config.StandinPort), DataDir.Gossip);
@@ -134,7 +138,9 @@ public sealed class Standin
                         _connections[connection.ConnectionId] = true;
                         var pid = LoopbackPeer.Pid(connection.RemoteEndPoint, _config.StandinPort);
                         _peers[connection.ConnectionId] = pid;
-                        _log.Write($"Stand-in: connection {connection.ConnectionId} opened from {connection.RemoteEndPoint} (process {pid})");
+                        var stranger = Following.Stranger(pid, _config);
+                        _strangers[connection.ConnectionId] = stranger is not null;
+                        _log.Write($"Stand-in: connection {connection.ConnectionId} opened from {connection.RemoteEndPoint} (process {pid}{(stranger is null ? "" : $", {stranger}, which is not the port followed: it is refused")})");
                         Changed?.Invoke();
                         try
                         {
@@ -145,6 +151,7 @@ public sealed class Standin
                             Interlocked.Decrement(ref _open);
                             _connections.TryRemove(connection.ConnectionId, out _);
                             _peers.TryRemove(connection.ConnectionId, out _);
+                            _strangers.TryRemove(connection.ConnectionId, out _);
                             _log.Write($"Stand-in: connection {connection.ConnectionId} closed");
                             Changed?.Invoke();
                         }
@@ -255,7 +262,7 @@ public sealed class Standin
     bool Claim(string connection)
     {
         var pid = Peer(connection);
-        if (pid == 0)
+        if (pid == 0 || Stranger(connection))
             return false;
         lock (_ownerLock)
         {
@@ -280,8 +287,12 @@ public sealed class Standin
         }
     }
 
+    bool Stranger(string connection) => _strangers.TryGetValue(connection, out var stranger) && stranger;
+
     bool Foreign(string connection)
     {
+        if (Stranger(connection))
+            return true;
         var pid = Peer(connection);
         lock (_ownerLock)
             return pid != 0 && _owner != 0 && _owner != pid;
@@ -376,6 +387,11 @@ public sealed class Standin
         HttpReply reply;
         if (end == "reset")
             reply = HttpReply.Reset();
+        else if (Foreign(context.Connection.Id))
+        {
+            reply = new HttpReply(503);
+            await reply.WriteAsync(context);
+        }
         else
         {
             var handler = _http.Find(path);

@@ -80,14 +80,18 @@ public sealed class SavesList : KitScrollView
         }
         if (lines.Count > 0)
             y += S(6);
-        Draw(g, "Triforce's files", heading, new Rectangle(pad, y, width - pad * 2, heading.Height), Kit.Text);
-        y += heading.Height + S(8);
-        y = Files(g, pad, y, width - pad * 2) + S(Gap) + S(8);
+        if (_owner.HasTriforce)
+        {
+            Draw(g, "Triforce's files", heading, new Rectangle(pad, y, width - pad * 2, heading.Height), Kit.Text);
+            y += heading.Height + S(8);
+            y = Files(g, pad, y, width - pad * 2) + S(Gap) + S(8);
+        }
         Draw(g, "Your library", heading, new Rectangle(pad, y, width - pad * 2, heading.Height), Kit.Text);
         y += heading.Height + S(8);
         foreach (var save in saves.OrderByDescending(s => s.Id == active?.Id).ThenByDescending(s => _owner.FileOf(s) is not null).ThenByDescending(s => s.Saved ?? s.Created))
             y = Card(g, save, save.Id == active?.Id, _owner.FileOf(save), pad, y, width - pad * 2) + S(Gap);
-        y = NewGame(g, pad, y, width - pad * 2);
+        if (_owner.HasTriforce)
+            y = NewGame(g, pad, y, width - pad * 2);
         return y + pad;
     }
 
@@ -163,7 +167,7 @@ public sealed class SavesList : KitScrollView
         var enabled = port.CanTake;
         var text = !port.CanTake
             ? $"Ocarina Notes does not write saves into {port.Name}, so it cannot start a new game there."
-            : "A new adventure that keeps the options of the save you play now. Load it to Triforce to play it.";
+            : "A new adventure that keeps the options of the save Triforce plays. Load it to Triforce to play it.";
         var box = new Rectangle(left, top, width, pad * 2 + title.Height + S(4) + body.Height);
         if (g is null)
             return box.Bottom;
@@ -431,18 +435,23 @@ public sealed class SavesList : KitScrollView
 
     int TopRight(Graphics? g, LibrarySave save, bool playing, TriforceFile? file, ISavePort port, int right, int y, int height)
     {
-        if (playing || file is not null)
+        var ports = _owner.PortsOf(save);
+        var places = ports.Prepend(file?.Name).OfType<string>().ToList();
+        var taken = 0;
+        if (save.HasCopy && port.CanTake && file is null && (!playing || ports.Count > 0))
         {
-            var big = Kit.Bold(Kit.BodySize * 1.5f, this);
-            var text = file is null ? "Active" : $"In {file.Name}";
-            var span = Kit.MeasureText(text, big, new Size(int.MaxValue, int.MaxValue), TextFormatFlags.NoPadding).Width + S(4);
-            Draw(g, text, big, new Rectangle(right - span, y + (height - big.Height) / 2, span, big.Height), playing ? Kit.Gold : Kit.Rim, TextFormatFlags.Right);
-            return span;
+            var top = y + (height - S(ButtonHeight)) / 2;
+            taken = Button(g, "Load to Triforce", !_owner.Running, right, top, true, () => _owner.Put(save)).Width;
         }
-        if (!save.HasCopy || !port.CanTake)
-            return 0;
-        var top = y + (height - S(ButtonHeight)) / 2;
-        return Button(g, "Load to Triforce", !_owner.Running, right, top, true, () => _owner.Put(save)).Width;
+        if (!playing && places.Count == 0)
+            return taken;
+        var big = Kit.Bold(Kit.BodySize * 1.5f, this);
+        var text = places.Count == 0 ? "Active" : $"In {string.Join(" and ", places)}";
+        var span = Kit.MeasureText(text, big, new Size(int.MaxValue, int.MaxValue), TextFormatFlags.NoPadding).Width + S(4);
+        if (taken > 0)
+            taken += S(12);
+        Draw(g, text, big, new Rectangle(right - taken - span, y + (height - big.Height) / 2, span, big.Height), playing ? Kit.Gold : Kit.Rim, TextFormatFlags.Right);
+        return taken + span;
     }
 
     Rectangle Button(Graphics? g, string text, bool enabled, int x, int top, bool fromRight, Action act)
@@ -482,7 +491,7 @@ public sealed class SavesList : KitScrollView
             Left("Export to a folder", () => _owner.Export(save));
         Left("Rename", () => StartRename(save, shown));
         if (slots)
-            Left(_open.Contains(save.Id) ? "Hide the slots" : "Show the six slots", () =>
+            Left(_open.Contains(save.Id) ? "Hide the slots" : _owner.Glance(save) is { Slots.Count: not 6 } shownSlots ? $"Show {(shownSlots.Slots.Count == 1 ? "the slot" : $"the {shownSlots.Slots.Count} slots")}" : "Show the six slots", () =>
             {
                 if (!_open.Remove(save.Id))
                     _open.Add(save.Id);

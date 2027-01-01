@@ -23,6 +23,8 @@ public sealed class OcarinaInput
         (OcarinaNote.X, "x", new[] { 32 }, 3),
         (OcarinaNote.Y, "y", Array.Empty<int>(), 2)
     };
+    static readonly string[] Faces = { "a", "b", "x", "y" };
+    static readonly (string Name, int Pad)[] AutoFaces = { ("a", 0), ("b", 1), ("x", 2), ("y", 3) };
     static readonly Dictionary<OcarinaNote, int> N64Keys = new()
     {
         [OcarinaNote.L] = (int)Keys.Space,
@@ -97,9 +99,9 @@ public sealed class OcarinaInput
 
     public bool PadConnected => _pad >= 0;
 
-    public void Read(Port port, string folder, bool n64)
+    public void Read(PortPlace place, bool n64)
     {
-        ReadOptions(port, folder);
+        ReadOptions(place);
         if (!n64)
             return;
         Bindings = Bindings.Select(b => b with { Keys = new[] { N64Keys[b.Note] }, Pad = b.Note == OcarinaNote.R ? FaceSouth : b.Pad }).ToList();
@@ -107,17 +109,38 @@ public sealed class OcarinaInput
         DownKeys = DownKeys.Where(k => !N64Keys.ContainsValue(k)).ToList();
     }
 
-    void ReadOptions(Port port, string folder)
+    const string Table = "lines/";
+
+    static Dictionary<string, string> Lines(PortPlace place)
     {
-        var file = $"{port.Name.ToLowerInvariant()}_options.ini";
-        var path = Path.Combine(folder ?? "", file);
+        var read = PortOptions.Read(place.Options);
+        if (place.Port.Family != PortFamily.Profile)
+            return new Dictionary<string, string>(read, StringComparer.OrdinalIgnoreCase);
+        var lines = read.Where(l => l.Key.StartsWith(Table, StringComparison.OrdinalIgnoreCase)).ToDictionary(l => l.Key[Table.Length..], l => l.Value, StringComparer.OrdinalIgnoreCase);
+        var auto = read.TryGetValue("system/controls/layout_preset", out var preset)
+            ? preset.Trim() is "5" || preset.Trim().Equals("auto", StringComparison.OrdinalIgnoreCase)
+            : !Faces.Any(f => lines.ContainsKey($"pad_{f}"));
+        if (auto)
+            foreach (var (name, pad) in AutoFaces)
+                lines[$"pad_{name}"] = pad.ToString(CultureInfo.InvariantCulture);
+        foreach (var (_, name, keys, pad) in Defaults)
+        {
+            if (lines.TryGetValue($"key_note_{name}", out var ownKey) && ownKey.Split(',').Any(k => k.Trim() is not ("0" or "")))
+                lines[$"key_{name}"] = ownKey;
+            if (lines.TryGetValue($"pad_note_{name}", out var ownPad) && !ownPad.TrimStart().StartsWith('-'))
+                lines[$"pad_{name}"] = ownPad;
+            lines.TryAdd($"key_{name}", keys.Length == 0 ? "0" : string.Join(',', keys));
+            lines[$"pad_{name}"] = lines.TryGetValue($"pad_{name}", out var both) ? both.Split(',')[0].Trim() : pad.ToString(CultureInfo.InvariantCulture);
+        }
+        return lines;
+    }
+
+    void ReadOptions(PortPlace place)
+    {
+        var path = place.Options;
         try
         {
-            var lines = File.ReadAllLines(path)
-                .Select(l => l.Split('=', 2))
-                .Where(p => p.Length == 2)
-                .GroupBy(p => p[0].Trim(), StringComparer.OrdinalIgnoreCase)
-                .ToDictionary(g => g.Key, g => g.Last()[1].Trim(), StringComparer.OrdinalIgnoreCase);
+            var lines = Lines(place);
             var bindings = new List<NoteBinding>();
             foreach (var (note, name, _, _) in Defaults)
             {
@@ -138,7 +161,7 @@ public sealed class OcarinaInput
             Bindings = bindings;
             UpKeys = MoveKeys(lines, "key_move_up", 87);
             DownKeys = MoveKeys(lines, "key_move_down", 83);
-            Source = $"{port.Name}'s options";
+            Source = $"{place.Port.Name}'s options";
         }
         catch (Exception e)
         {

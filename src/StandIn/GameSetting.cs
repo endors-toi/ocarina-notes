@@ -12,8 +12,9 @@ public enum SettingState
 
 public sealed class GameSetting
 {
-    const uint ZeldaNoteState = 0x45158091;
-    const uint Use = 0x316de7ac;
+    public const uint ZeldaNoteState = 0x45158091;
+    public const uint Use = 0x316de7ac;
+    public const uint NotUse = 0x870e68e9;
 
     static readonly JsonSerializerOptions Options = new() { WriteIndented = true, Converters = { new JsonStringEnumConverter() } };
 

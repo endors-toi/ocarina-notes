@@ -8,40 +8,55 @@ public sealed class SetupFlow
 {
     readonly Logger _log;
     readonly Installer _installer;
-    readonly Port _target;
 
-    public SetupFlow(Logger log, Installer installer, Port target)
+    public SetupFlow(Logger log, Installer installer)
     {
         _log = log;
         _installer = installer;
-        _target = target;
     }
 
-    public static string? OlderInstall()
+    static string ExeOf(string home) => Path.Combine(home, Installation.ExeName);
+
+    static string SettingsOf(string home) => Path.Combine(home, Path.GetFileName(DataDir.Config));
+
+    public static (string Home, Dictionary<string, string> Ports)? Older()
     {
         if (Installation.Registered() is not { } exe || !File.Exists(exe) || Installation.VersionOf(exe) is not { } version || version >= Updater.Current)
             return null;
-        var folder = Path.GetDirectoryName(Path.GetDirectoryName(exe));
-        return folder is not null && Port.Detect(folder) is not null ? folder.TrimEnd('\\') : null;
+        var home = Path.GetDirectoryName(Path.GetFullPath(exe))!;
+        var ports = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (Path.GetDirectoryName(home) is { } above && Port.Triforce.Matches(above))
+            ports[Port.Triforce.Name] = above.TrimEnd('\\');
+        try
+        {
+            if (File.Exists(SettingsOf(home)) && System.Text.Json.JsonSerializer.Deserialize<Config>(File.ReadAllText(SettingsOf(home))) is { } config)
+                foreach (var port in Port.All)
+                    if ((port == Port.Triforce ? config.TriforceFolder : config.PortFolders.GetValueOrDefault(port.Name, "")) is { Length: > 0 } folder && port.Matches(folder))
+                        ports.TryAdd(port.Name, folder);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
+        {
+        }
+        return ports.Count > 0 ? (home, ports) : null;
     }
 
-    public static SetupAction ActionFor(string folder)
+    public static SetupAction ActionFor(string home)
     {
-        var exe = Installation.ExeIn(folder);
+        var exe = ExeOf(home);
         if (!File.Exists(exe))
             return SetupAction.Install;
         return Installation.VersionOf(exe) is { } version && version < Updater.Current ? SetupAction.Update : SetupAction.Open;
     }
 
-    public SetupStep Prepare(string folder)
+    public SetupStep Prepare(string home, bool own, IReadOnlyDictionary<string, string> found, IReadOnlyCollection<string> bridged)
     {
-        var action = ActionFor(folder);
-        var exe = Installation.ExeIn(folder);
+        var action = ActionFor(home);
+        var exe = ExeOf(home);
         var before = Installation.VersionOf(exe)?.ToString(3);
         var problem = action switch
         {
-            SetupAction.Install => Install(folder),
-            SetupAction.Update => Update(folder),
+            SetupAction.Install => Install(home, own, found, bridged),
+            SetupAction.Update => Update(home, found),
             _ => null
         };
         var args = action switch
@@ -61,30 +76,44 @@ public sealed class SetupFlow
         return null;
     }
 
-    string? Blocked(string folder, string doing)
+    string? Blocked(IReadOnlyDictionary<string, string> ports, string doing)
     {
-        if (!Installer.IsPort(folder))
-            return Installer.NotAPort;
-        if (_target.OtherGame(folder) is { } other)
-            return other;
-        return _installer.GameRunningAt(folder) ? $"{_target.Name} is running. Close the game before {doing}." : null;
+        foreach (var (name, folder) in ports)
+        {
+            var port = Port.ByName(name);
+            if (!port.Matches(folder))
+                return $"{port.Name} isn't in {folder} any more.";
+            if (_installer.GameRunningAt(folder))
+                return $"{port.Name} is running. Close the game before {doing}.";
+        }
+        return null;
     }
 
-    string? Install(string folder)
+    string? Install(string home, bool own, IReadOnlyDictionary<string, string> found, IReadOnlyCollection<string> bridged)
     {
-        if (Blocked(folder, "installing") is { } blocked)
+        var targets = found.Where(f => bridged.Contains(f.Key)).ToDictionary(f => f.Key, f => f.Value);
+        if (Blocked(targets, "installing") is { } blocked)
             return blocked;
-        var home = Installation.In(folder);
-        var exe = Installation.ExeIn(folder);
+        if (own && Installation.Refused(home) is { } refused)
+            return refused;
+        var exe = ExeOf(home);
         var created = !Directory.Exists(home);
         var copied = false;
+        var settings = SettingsOf(home);
+        var kept = File.Exists(settings);
         try
         {
             Directory.CreateDirectory(home);
             File.Copy(Installation.Exe, exe, false);
             copied = true;
+            var config = kept ? System.Text.Json.JsonSerializer.Deserialize<Config>(File.ReadAllText(settings)) ?? new Config() : new Config();
+            foreach (var (name, folder) in found)
+                if (own || name != Port.Triforce.Name)
+                    config.SetFolder(Port.ByName(name), folder);
+            config.SetupPorts = bridged.ToList();
+            config.Save(settings);
             Installation.Register(exe);
-            _log.Write($"Setup: installed Ocarina Notes {Updater.CurrentText} into {home}{(created ? "" : ", beside what it had collected")}");
+            _log.Write($"Setup: installed Ocarina Notes {Updater.CurrentText} into {home}{(created ? "" : ", beside what was there")}, for {string.Join(", ", found.Keys)}");
             return null;
         }
         catch (Exception e)
@@ -93,6 +122,8 @@ public sealed class SetupFlow
             {
                 if (copied && File.Exists(exe))
                     File.Delete(exe);
+                if (copied && !kept && File.Exists(settings))
+                    File.Delete(settings);
                 if (created && Directory.Exists(home) && !Directory.EnumerateFileSystemEntries(home).Any())
                     Directory.Delete(home);
             }
@@ -104,11 +135,11 @@ public sealed class SetupFlow
         }
     }
 
-    string? Update(string folder)
+    string? Update(string home, IReadOnlyDictionary<string, string> found)
     {
-        if (Blocked(folder, "updating") is { } blocked)
+        if (Blocked(found, "updating") is { } blocked)
             return blocked;
-        var exe = Installation.ExeIn(folder);
+        var exe = ExeOf(home);
         var old = exe + ".old";
         try
         {
@@ -139,7 +170,7 @@ public sealed class SetupFlow
             }
             return $"Couldn't update: {e.Message}";
         }
-        _log.Write($"Setup: updated the Ocarina Notes in {Installation.In(folder)} to {Updater.CurrentText}");
+        _log.Write($"Setup: updated the Ocarina Notes in {home} to {Updater.CurrentText}");
         return null;
     }
 }

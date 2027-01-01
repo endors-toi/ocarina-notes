@@ -80,6 +80,20 @@ public sealed class SaveFile
 
     public bool Has(uint hash) => _entries.ContainsKey(hash);
 
+    public int? ValueAt(uint hash)
+    {
+        var data = BinaryPrimitives.ReadUInt32LittleEndian(Bytes.AsSpan(8));
+        int? at = null;
+        for (var o = 0x20; o + 8 <= data; o += 8)
+            if (BinaryPrimitives.ReadUInt32LittleEndian(Bytes.AsSpan(o)) == hash)
+            {
+                if (at is not null)
+                    return null;
+                at = o + 4;
+            }
+        return at;
+    }
+
     public GameDataKind Kind(uint hash) => Table?.Kind(hash) ?? GameDataKind.Unknown;
 
     public uint? Raw(uint hash) => _entries.TryGetValue(hash, out var value) ? value : null;

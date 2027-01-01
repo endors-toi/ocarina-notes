@@ -17,7 +17,9 @@ public static class Installation
 
     public static string? GameFolder { get; } = Find();
 
-    public static bool Installed => GameFolder is not null;
+    public static bool OwnHome { get; } = GameFolder is null && Settled();
+
+    public static bool Installed => GameFolder is not null || OwnHome;
 
 #if DEBUG
     public static bool Setup => false;
@@ -30,6 +32,128 @@ public static class Installation
     public static string Exe => Environment.ProcessPath!;
 
     public static string Home => Path.GetDirectoryName(Exe)!;
+
+    public static string UserPrograms => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs");
+
+    public static string ProposedHome => Path.Combine(UserPrograms, HomeName);
+
+    const string HomeName = "Ocarina Notes";
+    const string TriforceValue = "Triforce";
+
+    static bool Settled()
+    {
+#if DEBUG
+        return false;
+#else
+        return File.Exists(Path.Combine(Home, Path.GetFileName(DataDir.Config)));
+#endif
+    }
+
+    public static string HomeIn(string chosen)
+    {
+        var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(chosen));
+        return File.Exists(Path.Combine(full, Path.GetFileName(DataDir.Config))) || !Directory.Exists(full) || !Directory.EnumerateFileSystemEntries(full).Any() && Path.GetPathRoot(full) != full
+            ? full
+            : Path.Combine(full, HomeName);
+    }
+
+    public static string? Refused(string home)
+    {
+        var full = Path.GetFullPath(home);
+        for (var dir = full; dir is not null; dir = Path.GetDirectoryName(dir))
+        {
+            if (Port.Detect(dir) is { } port)
+                return $"That folder is inside {port.Name}. Choose one outside the game.";
+            if (Directory.Exists(Path.Combine(dir, "versions")) && Directory.Exists(Path.Combine(dir, "profiles")))
+                return "That folder is inside a game launcher's data. Choose another.";
+        }
+        foreach (var port in Port.All.Where(p => p.Launcher is not null))
+            if ((full + "\\").StartsWith(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), port.Launcher!) + "\\", StringComparison.OrdinalIgnoreCase))
+                return $"That folder is inside {port.Name}'s data. Choose another.";
+        var there = full;
+        while (!Directory.Exists(there))
+        {
+            if (Path.GetDirectoryName(there) is not { } above)
+                return "That folder can't be reached.";
+            there = above;
+        }
+        return Writable(there) ? null : "Ocarina Notes can't write in that folder. Choose another.";
+    }
+
+    static bool InTriforce(string exe)
+    {
+        var home = Path.GetDirectoryName(Path.GetFullPath(exe));
+        return home is not null && string.Equals(Path.GetFileName(home), Folder, StringComparison.OrdinalIgnoreCase)
+            && Path.GetDirectoryName(home) is { } parent && Port.Triforce.Matches(parent);
+    }
+
+    public static string? Elsewhere() =>
+        GameFolder is not null && Registered() is { } exe && File.Exists(exe) && !InTriforce(exe)
+        && File.Exists(Path.Combine(Path.GetDirectoryName(exe)!, Path.GetFileName(DataDir.Config))) ? exe : null;
+
+    public static bool Defer(string exe, string[] args)
+    {
+        try
+        {
+            using var key = Registry.CurrentUser.CreateSubKey(Key);
+            key.SetValue(TriforceValue, GameFolder!);
+        }
+        catch (Exception e) when (e is System.Security.SecurityException or UnauthorizedAccessException or IOException)
+        {
+        }
+        return Start(exe, args.Where(a => a is not (TrayApp.SwitchFlag or InstalledFlag)));
+    }
+
+    public static string? TakeOffered()
+    {
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(Key, true);
+            if (key?.GetValue(TriforceValue) is not string { Length: > 0 } folder)
+                return null;
+            key.DeleteValue(TriforceValue, false);
+            return Port.Triforce.Matches(folder) ? folder : null;
+        }
+        catch (Exception e) when (e is System.Security.SecurityException or UnauthorizedAccessException or IOException)
+        {
+            return null;
+        }
+    }
+
+    static string? Deferring(string triforce)
+    {
+        if (!OwnHome || triforce.Length == 0)
+            return null;
+        var exe = ExeIn(triforce);
+        return File.Exists(exe) && !File.Exists(Path.Combine(In(triforce), Path.GetFileName(DataDir.Config))) ? exe : null;
+    }
+
+    public static string? RemoveDeferring(string triforce)
+    {
+        if (Deferring(triforce) is not { } exe)
+            return null;
+        try
+        {
+            File.Delete(exe);
+            return null;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return $"{exe} could not be removed: {e.Message}";
+        }
+    }
+
+    public static void RemoveEmptied(string triforce)
+    {
+        try
+        {
+            if (OwnHome && triforce.Length > 0 && Directory.Exists(In(triforce)) && !Directory.EnumerateFileSystemEntries(In(triforce)).Any())
+                Directory.Delete(In(triforce));
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+        }
+    }
 
     public static string In(string triforce) => Path.Combine(triforce, Folder);
 
@@ -44,7 +168,7 @@ public static class Installation
         if (!string.Equals(Path.GetFileName(home), Folder, StringComparison.OrdinalIgnoreCase))
             return null;
         var parent = Path.GetDirectoryName(home);
-        return parent is not null && Port.Detect(parent) is not null ? Path.TrimEndingDirectorySeparator(parent) : null;
+        return parent is not null && Port.Triforce.Matches(parent) ? Path.TrimEndingDirectorySeparator(parent) : null;
 #endif
     }
 

@@ -7,6 +7,7 @@ public sealed class TrayApp : ApplicationContext
 {
     public const string ShowEvent = @"Local\OcarinaNotes.Show";
     public const string SwitchFlag = "--switched";
+    public const string PortFlag = "--port";
 
     readonly Config _config;
     readonly Logger _log;
@@ -23,6 +24,7 @@ public sealed class TrayApp : ApplicationContext
     readonly SaveLibrary _library;
     readonly SaveKeeper _saves;
     readonly RunWatch _runs;
+    readonly PlayLogKeeper _playLog;
     readonly SceneData _scenes;
     readonly MapCatalog _maps;
     readonly QuizRecord _quiz;
@@ -65,9 +67,15 @@ public sealed class TrayApp : ApplicationContext
     string? _switchedTo;
     bool? _ocarinaHad;
     bool _quitting;
+    int _learned;
+    string? _held;
+    string? _moving;
 
     [DllImport("user32.dll")]
     static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    static extern bool IsWindowEnabled(IntPtr window);
 
     public TrayApp(Config config, Logger log, bool openJournal, SaveLibrary library, SaveTrail trail, KitArt? art = null)
     {
@@ -78,23 +86,23 @@ public sealed class TrayApp : ApplicationContext
         _cheatMode = config.CheatMode;
         _ui = SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext();
         _installer = new Installer(config, log);
-        _names = new MessageNames(log, config.GameFolder, ClerkCast.GameLines);
+        _names = new MessageNames(log, config.Files, () => config.Place.Language, ClerkCast.GameLines);
         if (Quests.Check() is { } problem)
             log.Write($"Progress names: {problem}");
-        _history = new HistoryNames(log, config.GameFolder);
+        _history = new HistoryNames(log, config.Files);
         Task.Run(_history.Warm);
-        _gameData = new GameData(log, config.GameFolder);
-        _live = new LiveSave(log, config.GameFolder, _gameData);
+        _gameData = new GameData(log, config.Files);
+        _live = new LiveSave(log, config.Place, _gameData);
         _trail = trail;
-        _totals = new SaveTotals(log, _live, null, () => library.Active?.PlayId);
+        _totals = new SaveTotals(log, _live, null, () => library.Active?.PlayId, library.Behind);
         _saves = new SaveKeeper(log, library, _live, _gameData, _installer, config);
         _saves.Switch += (save, why) => _ui.Post(_ => SwitchTo(save), null);
         _runs = new RunWatch(log, config, library, _live, _gameData, _installer, _trail);
         _runs.GameClosed += _saves.GameClosed;
-        _scenes = new SceneData(log, config.GameFolder);
-        _maps = new MapCatalog(log, config.GameFolder);
-        _bgm = Features.Jukebox ? new BgmGraph(log, config.GameFolder) : null;
-        _art = art ?? new KitArt(log, config.GameFolder);
+        _scenes = new SceneData(log, config.Files);
+        _maps = new MapCatalog(log, config.Files);
+        _bgm = Features.Jukebox ? new BgmGraph(log, config.Files) : null;
+        _art = art ?? new KitArt(log, config.Files);
 
         _statusItem = new ToolStripMenuItem(_status) { Enabled = false };
         _updateItem = new ToolStripMenuItem("", null, (_, _) => OpenJournal(JournalPage.Settings)) { Visible = false };
@@ -126,7 +134,7 @@ public sealed class TrayApp : ApplicationContext
         _updater = new Updater(config, log);
         _updater.Changed += () => _ui.Post(_ => UpdateChanged(), null);
 
-        _standin = new Standin(config, log, () => _installer.GameRunningAt(_config.GameFolder), _live, _gameData, _trail, library.Active is { Begun: true } begun ? begun.Created : null);
+        _standin = new Standin(config, log, _installer.AnyGameRunning, _live, _gameData, _trail, library.Active is { Begun: true } begun ? begun.Created : null);
         _standin.Map.Game.NewGame = _saves.NewGameBegan;
         _standin.Map.Game.Took += _saves.Took;
         _standin.Map.Game.Played = set => library.Played(set, _gameData.Current) ?? library.Latest(set);
@@ -134,6 +142,9 @@ public sealed class TrayApp : ApplicationContext
         _service = new StatusService(config, log, _installer, _standin);
         _keeper = new CaptureKeeper(log, DataDir.Captures, () => _standin.OpenCaptures, () => (_config.CapturesDays, _config.CapturesMegabytes));
         _keeper.Pruned += () => _ui.Post(_ => _settings?.ShowCaptures(_keeper.Measure()), null);
+        _service.BridgePutBack += port => _ui.Post(_ => _notices.Show(new Notice("Bridge", $"Put back in {port.Name}",
+            "It was missing, and the game may not start without it while ZELDA NOTES is on.", Kit.Gold, false, null, () => OpenJournal(JournalPage.Settings))), null);
+        _service.Looked += LookForGame;
         _service.StatusChanged += (status, state) => _ui.Post(_ => ShowStatus(status, state), null);
         _standin.Changed += () =>
         {
@@ -173,8 +184,10 @@ public sealed class TrayApp : ApplicationContext
         _world.Begin();
         _runs.Start();
         _where = new LinkWatch(_standin.Map, _names, _scenes, _maps);
+        _playLog = new PlayLogKeeper(log, library, _standin.History);
+        var played = new PlayEvents(_history, () => _standin.Map.Game.ProgressLog, () => _maps.Current);
         _quiz = new QuizRecord(new QuizBank(_names, _maps, _standin.Uploads, _standin.Map), config, _standin.Documents, log, DataDir.Quiz);
-        _sound = new OcarinaSound(log, () => _config.GameFolder);
+        _sound = new OcarinaSound(log, () => _config.Files);
         _compositions = new Compositions(log, config);
         if (_bgm is not null)
         {
@@ -187,15 +200,15 @@ public sealed class TrayApp : ApplicationContext
         }
         _gameAudio = new GameAudio(config, log, () => _jukebox?.Playing == true, DataDir.Jukebox);
         _amiibo = new AmiiboWatch(config, _installer, _standin, log, _notices, model => OpenJournal(JournalPage.Amiibo, model.ToString(System.Globalization.CultureInfo.InvariantCulture)), () => _journal?.Studio.Current, _ui);
-        _app = new AppServices(config, SaveConfig, log, _standin.Map, _standin.Gossip, _standin.Documents, _standin.Uploads, _names, _history, _scenes, _maps,
+        _app = new AppServices(config, SaveConfig, log, _standin.Map, _standin.Gossip, _standin.Documents, _standin.Uploads, _names, _history, played, _scenes, _maps,
             _standin.PlayTime, _totals, _quiz, _amiibo, _standin.Figures, _sound, _compositions, _jukebox, _jukeboxArt, _gameAudio, _saves, _gameData, _world, _notices.Show);
-        _news = new TimelineNews(() => TodaysRecord.Events(_standin.Documents, _standin.Uploads, _names, _standin.Gossip.State(), _totals.Log(), _log), _ui, log);
+        _news = new TimelineNews(() => TodaysRecord.Events(_standin.Documents, _standin.Uploads, _names, _standin.Gossip.State(), _totals.Log(), played, _log), _ui, log);
         _news.Arrived += Announce;
         _decorate = new PhotoAutoDecorate(config, log, _standin, _names, _totals, () => _quitting);
         _decorate.Decorated += () => _journal?.RecordChanged();
-        _uninstall = new UninstallFlow(config, log, _installer, _standin, _world, _notices, Owner, SaveConfig, () => _settings?.ShowWorld(_world.Status()), Quit);
+        _uninstall = new UninstallFlow(config, log, _installer, _world, _notices, Owner, SaveConfig, () => _settings?.ShowWorld(_world.Status()), Quit);
         Listen();
-        if (Features.PauseTab && config.Selected.Matches(config.GameFolder))
+        if (Features.PauseTab && config.OnTriforce && config.Selected.Matches(config.GameFolder))
         {
             var screens = new TabScreens(log, config, _standin.Gossip, _standin.Figures, _standin.Documents, () => _where, _amiibo, _quiz, _maps, _names, _scenes,
                 () => _journal?.Studio.Current, _ui, () => _journal?.RefreshView());
@@ -208,9 +221,12 @@ public sealed class TrayApp : ApplicationContext
         UseKit();
         (_show, _showWait) = Await(ShowEvent, () => _ui.Post(_ =>
         {
-            if (!_quitting)
-                OpenJournal();
+            if (_quitting)
+                return;
+            OpenJournal();
+            TakeOffered();
         }, null), "a second launch");
+        _ui.Post(_ => TakeOffered(), null);
         if (Installation.Installed)
             (_uninstallAsked, _uninstallWait) = Await(Installation.UninstallEvent, () => Uninstall(false), "Windows' uninstall");
         _switchedTo = library.TakeSwitched();
@@ -284,6 +300,7 @@ public sealed class TrayApp : ApplicationContext
             _journal?.RecordChanged();
         }, null);
         _standin.History.Changed += _ => _ui.Post(_ => _journal?.HistoryChanged(), null);
+        _standin.History.Merged += () => _ui.Post(_ => _news.Changed(), null);
         _standin.Setting.Changed += () => _ui.Post(_ => _journal?.ShowSetting(_standin.Setting), null);
         _standin.Map.Changed += () => _ui.Post(_ =>
         {
@@ -299,7 +316,12 @@ public sealed class TrayApp : ApplicationContext
         }, null);
         _standin.Angel.PlaceLabel = _names.LocationLabel;
         _standin.Angel.ItemFlags = AskedFlags;
-        _maps.Ready += () => _ui.Post(_ => _journal?.CatalogReady(), null);
+        _maps.Ready += () => _ui.Post(_ =>
+        {
+            _news.Changed();
+            _journal?.CatalogReady();
+            _journal?.RecordChanged();
+        }, null);
     }
 
     (EventWaitHandle?, RegisteredWaitHandle?) Await(string name, Action heard, string what)
@@ -345,18 +367,18 @@ public sealed class TrayApp : ApplicationContext
 
     void ApplySettings()
     {
+        _config.FilesChanged();
         SaveConfig();
         _settings?.ShowWorld(_world.Status());
         _installer.SyncSettings();
-        _names.SetFolder(_config.GameFolder);
-        _history.SetFolder(_config.GameFolder);
-        _gameData.SetFolder(_config.GameFolder);
-        _live.SetFolder(_config.GameFolder);
-        _scenes.SetFolder(_config.GameFolder);
-        _maps.SetFolder(_config.GameFolder);
-        _bgm?.SetFolder(_config.GameFolder);
-        _art.SetFolder(_config.GameFolder);
-        _journal?.StudioFolder(_config.GameFolder);
+        _names.SetSource(_config.Files);
+        _history.SetSource(_config.Files);
+        _gameData.SetSource(_config.Files);
+        _scenes.SetSource(_config.Files);
+        _maps.SetSource(_config.Files);
+        _bgm?.SetSource(_config.Files);
+        _art.SetSource(_config.Files);
+        _journal?.StudioSource(_config.Files);
         _service.Refresh();
     }
 
@@ -389,6 +411,7 @@ public sealed class TrayApp : ApplicationContext
         settings.MapDefaultsChanged += () => _journal?.MapDefaultsChanged();
         settings.SampleRequested += ShowSample;
         settings.UninstallRequested += () => Uninstall(false);
+        settings.FollowedMoved += () => _ui.Post(_ => Restart(), null);
         settings.ShortcutsChanged += ApplyShortcuts;
         settings.CheckUpdatesNow += () => _ = _updater.CheckNow();
         settings.UpdateRequested += () => _ui.Post(_ => ApplyUpdate(), null);
@@ -506,7 +529,7 @@ public sealed class TrayApp : ApplicationContext
     {
         if (_journal is null)
         {
-            _journal = new JournalForm(_app, new StudioArt(_log, _config.GameFolder, _names), _connection, BuildSettings, _switchedTo, page ?? _config.StartPage);
+            _journal = new JournalForm(_app, new StudioArt(_log, _config.Files, _names), _connection, BuildSettings, _switchedTo, page ?? _config.StartPage);
             _journal.ShowSetting(_standin.Setting);
             _journal.FormClosed += (_, _) =>
             {
@@ -654,6 +677,71 @@ public sealed class TrayApp : ApplicationContext
         }
     }
 
+    async void TakeOffered()
+    {
+        if (_quitting || Installation.TakeOffered() is not { } folder || _config.HasTriforce)
+            return;
+        _config.Triforce = folder;
+        SaveConfig();
+        var outcome = await Task.Run(() => _installer.Install(folder));
+        if (_quitting)
+            return;
+        _settings?.StatusChanged();
+        _notices.Show(new Notice("Ocarina Notes", outcome.Ok ? "Triforce was added" : "Triforce was added, without its bridge",
+            outcome.Ok ? $"Ocarina Notes stays in {Installation.Home} and works with it from there." : outcome.Message, Kit.Gold, false, null, () => OpenJournal(JournalPage.Settings)));
+    }
+
+    void LookForGame()
+    {
+        var games = Following.Games(_config.KnownPorts());
+        var own = games.FirstOrDefault(g => new Followed(g.Port, g.Folder).Same(new Followed(_config.Selected, _config.GameFolder)));
+        if (own is not null)
+        {
+            _held = null;
+            if (_learned == own.Id)
+                return;
+            _learned = own.Id;
+            if (!Following.Learn(_config, own.Id))
+                return;
+            _log.Write($"{own.Port.Name} keeps its saves in {_config.Place.SaveRoot}");
+            _ui.Post(_ => SaveConfig(), null);
+            _live.Refresh();
+            return;
+        }
+        if (games.MaxBy(g => g.Started) is { } other)
+            _ui.Post(_ => MoveTo(other), null);
+    }
+
+    string? HeldBack()
+    {
+        if (Application.OpenForms.Cast<Form>().Any(f => f.Modal || (f.Visible && f.IsHandleCreated && !IsWindowEnabled(f.Handle))))
+            return "a dialog is open";
+        if (_quiz.Playing is not null)
+            return "a quiz round is being played";
+        if (_saves.Busy)
+            return "a save is being put in";
+        return _uninstall.Running || _installer.Busy ? "the bridge is being worked on" : null;
+    }
+
+    void MoveTo(RunningGame game)
+    {
+        if (_quitting)
+            return;
+        if (HeldBack() is { } why)
+        {
+            if (_held != why)
+                _log.Write($"{game.Port.Name} started; Ocarina Notes moves to it once this ends: {why}");
+            _held = why;
+            return;
+        }
+        _config.SetFolder(game.Port, game.Folder);
+        SaveConfig();
+        _library.Switched(game.Port.Name);
+        _log.Write($"{game.Port.Name} started; Ocarina Notes restarts onto it");
+        _moving = game.Port.Name;
+        Restart();
+    }
+
     void SwitchTo(LibrarySave save)
     {
         if (_quitting)
@@ -691,7 +779,7 @@ public sealed class TrayApp : ApplicationContext
     {
         if (_quitting)
             return;
-        if (_installer.GameRunningAt(_config.GameFolder))
+        if (_installer.AnyGameRunning())
         {
             _settings?.ShowUpdateProblem("Close the game to update.");
             return;
@@ -719,6 +807,8 @@ public sealed class TrayApp : ApplicationContext
         {
             var start = new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false };
             start.ArgumentList.Add(SwitchFlag);
+            start.ArgumentList.Add(PortFlag);
+            start.ArgumentList.Add(_moving ?? _config.Selected.Name);
             foreach (var arg in args)
                 start.ArgumentList.Add(arg);
             if (!reopen)
@@ -758,6 +848,7 @@ public sealed class TrayApp : ApplicationContext
         _totals.Dispose();
         _saves.Dispose();
         _runs.Dispose();
+        _playLog.Dispose();
         _live.Dispose();
         _icon.Visible = false;
         _icon.Dispose();

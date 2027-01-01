@@ -437,7 +437,7 @@ public sealed class CurrentGame
         {
             try
             {
-                return TriforceFiles.TemporarySave(_live.Folder) is { } path ? SaveSlot.ReadTemporary(path, _data.Current) : null;
+                return _live.Place.TemporarySave() is { } path ? SaveSlot.ReadTemporary(path, _data.Current) : null;
             }
             catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException)
             {

@@ -12,18 +12,30 @@ public sealed class ScanForm : Form
 {
     enum Phase { Scanning, Loading, Found, Missing, Data, Sharing, Choices }
 
-    const string Triforce = "Triforce";
+    enum Sight { Unseen, Playing, Shrinking, Settled }
+
     const string SpoilersCaption = "All content that the current save has not reached will be hidden";
     const string NoticesCaption = "A note above the tray for each new Timeline item and each card read, never taking focus from the game";
+    const string HeroesLine = "See what other heroes at your point in the adventure had done, and how you compare";
     const string UpdatesFromSource = "Updates are off: this copy was built from source.";
     const int PageLeft = 64;
     const int PageTitle = 34;
     const int ShareTop = 400;
-    const int ChoicesTop = 120;
-    const int ChoiceStep = 96;
-    const int ShortStep = 52;
+    const int HeroesTop = 102;
+    const int HeroesHeight = 240;
+    const double HeroesPace = 1.35;
+    const double ShrinkSeconds = 0.9;
+    const int ChoicesTop = 112;
+    const int ChoiceStep = 88;
+    const int ShortStep = 50;
+    const int SeparatorGap = 22;
     const int ScanSeconds = 30;
+    const int MoreSeconds = 12;
     const int CaptionHeight = 52;
+    const int RowsTop = 362;
+    const int RowStep = 34;
+    const int ReasonStep = 30;
+    const int HomeStep = 48;
 
     static readonly (string Icon, string Label, string Text)[] Sources =
     {
@@ -35,9 +47,12 @@ public sealed class ScanForm : Form
     readonly Config _config;
     readonly Logger _log;
     readonly Bitmap? _fallback;
-    Bitmap? _triforceLogo;
+    Bitmap? _portLogo;
+    readonly KitButton _change;
+    readonly List<(Port Port, KitCheckBox Box)> _switches = new();
+    string? _home;
+    bool _homeSettled;
     Bitmap? _blurred;
-    byte[]? _blurredSource;
     readonly KitButton _accept;
     readonly KitButton _browse;
     readonly KitButton _back;
@@ -54,7 +69,9 @@ public sealed class ScanForm : Form
     readonly WorldStatus? _again;
     readonly Installer _installer;
     readonly SetupFlow _setup;
-    readonly WelcomeExamples _examples;
+    HeroCurve? _heroes;
+    Sight _sight;
+    double _shrinkAt;
     readonly System.Windows.Forms.Timer _timer = new() { Interval = 15 };
     readonly Stopwatch _clock = Stopwatch.StartNew();
     Font _title = null!;
@@ -95,8 +112,7 @@ public sealed class ScanForm : Form
         Refonts();
 
         _installer = new Installer(config, log);
-        _setup = new SetupFlow(log, _installer, Port.ByName(Triforce));
-        _examples = new WelcomeExamples(S, Appear, () => Age);
+        _setup = new SetupFlow(log, _installer);
         _accept = new KitButton { Text = "Install the bridge", AutoSize = true, Visible = false };
         _accept.Click += (_, _) =>
         {
@@ -107,6 +123,8 @@ public sealed class ScanForm : Form
         };
         _browse = new KitButton { Text = "Browse…", AutoSize = true, Visible = false };
         _browse.Click += (_, _) => Browse();
+        _change = new KitButton { Text = "Change…", AutoSize = true, Visible = false };
+        _change.Click += (_, _) => ChangeHome();
         _back = new KitButton { Text = "Back", AutoSize = true, Visible = false };
         _back.Click += (_, _) => Back();
         _next = new KitButton { Text = "Next", AutoSize = true, Visible = false };
@@ -115,28 +133,30 @@ public sealed class ScanForm : Form
         _share.CheckedChanged += (_, _) =>
         {
             ShareColour();
+            ShowHeroes();
             Invalidate();
         };
         ShareColour();
         _updates = Switch("Check for updates", config.CheckForUpdates);
         _autostart = Switch("Start Ocarina Notes with Windows", config.StartWithWindows);
-        _spoilers = Switch("No spoilers mode", config.NoSpoilers);
+        _spoilers = Switch("NO SPOILERS MODE", again is null || config.NoSpoilers);
         _notices = Switch("Show notifications", config.TimelineNotices || config.AmiiboNotices);
-        _startMenu = Switch(SettingsView.StartMenuSwitch, again is null || config.ShortcutStart);
-        _desktop = Switch(SettingsView.DesktopSwitch, again is not null && config.ShortcutDesktop);
+        _startMenu = Switch(SettingsView.StartMenuSwitch, config.ShortcutStart);
+        _desktop = Switch(SettingsView.DesktopSwitch, config.ShortcutDesktop);
         _name = new TextBox { MaxLength = 32, Width = S(260), Text = config.GlobalPlayDataName };
         _nameField = new KitField(_name) { Visible = false };
         Controls.Add(_accept);
         Controls.Add(_browse);
+        Controls.Add(_change);
         Controls.Add(_back);
         Controls.Add(_next);
         Controls.Add(_share);
-        Controls.Add(_updates);
-        Controls.Add(_autostart);
         Controls.Add(_spoilers);
         Controls.Add(_notices);
-        Controls.Add(_startMenu);
+        Controls.Add(_updates);
         Controls.Add(_desktop);
+        Controls.Add(_startMenu);
+        Controls.Add(_autostart);
         Controls.Add(_nameField);
         AcceptButton = _accept;
         Refonts();
@@ -149,17 +169,19 @@ public sealed class ScanForm : Form
                 _timer.Start();
                 Begin(Phase.Data);
             }
-            else if (Installation.GameFolder is { } home)
+            else if (Installation.Installed && config.KnownPorts().Where(k => k.Port.Matches(k.Folder)).ToDictionary(k => k.Port.Name, k => k.Folder) is { Count: > 0 } known)
             {
                 _timer.Start();
-                await Reveal(new Dictionary<string, string> { [Triforce] = home });
+                await Reveal(known);
                 if (!IsDisposed)
                     InstallAll();
             }
-            else if (Installation.Setup && SetupFlow.OlderInstall() is { } older)
+            else if (Installation.Setup && SetupFlow.Older() is { } older)
             {
                 _timer.Start();
-                await Reveal(new Dictionary<string, string> { [Triforce] = older });
+                _home = older.Home;
+                _homeSettled = true;
+                await Reveal(older.Ports);
             }
             else
                 await Scan();
@@ -171,7 +193,7 @@ public sealed class ScanForm : Form
 
     bool Page => _phase is Phase.Data or Phase.Sharing or Phase.Choices;
 
-    bool Shares => _again is not null || _found.ContainsKey(Triforce);
+    bool Shares => _again is not null || _found.Count > 0;
 
     bool ShareLocked => _again is { } status && !status.On && !status.CanTurnOn;
 
@@ -183,12 +205,12 @@ public sealed class ScanForm : Form
         _label = Kit.Bold(Kit.BodySize * 1.15f, this);
         _path = Kit.Regular(Kit.BodySize * 1.15f, this);
         _files = Kit.Bold(Kit.BodySize * 1.45f, this);
-        _hero = Kit.Bold(Kit.BodySize * 2.1f, this);
+        _hero = Kit.Glyphs(Kit.BodySize * 4.6f, this);
         if (_share is null)
             return;
         foreach (var box in new[] { _share, _updates, _autostart, _spoilers, _notices, _startMenu, _desktop })
         {
-            box.Font = _label;
+            box.Font = box == _share || box == _spoilers ? _label : _path;
             box.Size = box.GetPreferredSize(Size.Empty);
         }
     }
@@ -210,7 +232,7 @@ public sealed class ScanForm : Form
         {
             try
             {
-                return PortScan.Find(Port.All, stop.Token);
+                return PortScan.Find(Port.All, stop.Token, () => stop.CancelAfter(TimeSpan.FromSeconds(MoreSeconds)), _config.TestScan);
             }
             catch (Exception e)
             {
@@ -224,9 +246,9 @@ public sealed class ScanForm : Form
             return;
         if (done != scan)
         {
-            _log.Write($"Scan: no game found within {ScanSeconds} s; asking the player to browse");
-            Begin(Phase.Missing);
-            return;
+            _log.Write($"Scan: the drives were not read whole within {ScanSeconds} s");
+            stop.Cancel();
+            await scan;
         }
         await minimum;
         if (IsDisposed)
@@ -237,7 +259,16 @@ public sealed class ScanForm : Form
             Begin(Phase.Missing);
     }
 
-    Port Target => Port.ByName(Triforce);
+    Port Target => Port.All.First(p => _found.ContainsKey(p.Name));
+
+    bool OwnHome => Installation.Setup && _home is not null && !(_found.TryGetValue(Port.Triforce.Name, out var triforce) && TriforceFiles.SameRoot(_home, Installation.In(triforce)));
+
+    void SettleHome()
+    {
+        if (!Installation.Setup || _homeSettled)
+            return;
+        _home = _found.TryGetValue(Port.Triforce.Name, out var triforce) ? Installation.In(triforce) : Installation.ProposedHome;
+    }
 
     async Task Reveal(Dictionary<string, string> found)
     {
@@ -256,41 +287,89 @@ public sealed class ScanForm : Form
                 _log.Write($"Found {port.Name}{(version is null ? "" : $" {version}")} at {folder}{(_otherGames.ContainsKey(port.Name) ? ", built from another game version" : "")}");
             }
         var attempt = ++_attempt;
-        LoadTriforceLogo(_found[Target.Name]);
+        SettleHome();
+        Switches();
+        LoadLogo(_found[Target.Name]);
         Begin(Phase.Loading);
         await Prepare(_found[Target.Name], 8);
         if (!IsDisposed && attempt == _attempt)
             Begin(Phase.Found);
     }
 
-    void LoadTriforceLogo(string folder)
+    void Switches()
     {
-        _triforceLogo?.Dispose();
-        _triforceLogo = null;
+        var was = _switches.ToDictionary(s => s.Port, s => s.Box.Checked);
+        foreach (var (_, box) in _switches)
+            box.Dispose();
+        _switches.Clear();
+        foreach (var port in Port.All.Where(p => _found.ContainsKey(p.Name)))
+        {
+            var known = !_otherGames.ContainsKey(port.Name);
+            var box = Switch(_versions.TryGetValue(port.Name, out var version) ? $"{port.Name} {version}" : port.Name, known && was.GetValueOrDefault(port, true));
+            box.Enabled = known;
+            box.Font = _label;
+            box.Size = box.GetPreferredSize(Size.Empty);
+            box.CheckedChanged += (_, _) => _accept.Enabled = !_busy && Bridged().Count > 0;
+            _switches.Add((port, box));
+            Controls.Add(box);
+        }
+    }
+
+    List<string> Bridged() => _switches.Where(s => s.Box.Checked).Select(s => s.Port.Name).ToList();
+
+    bool Asks => _phase == Phase.Found && !Installation.Installed && (!Installation.Setup || _home is null || SetupFlow.ActionFor(_home) == SetupAction.Install);
+
+    void ChangeHome()
+    {
+        using var dialog = new FolderBrowserDialog
+        {
+            Description = "Choose where Ocarina Notes is installed",
+            UseDescriptionForTitle = true,
+            InitialDirectory = Directory.Exists(Installation.UserPrograms) ? Installation.UserPrograms : ""
+        };
+        if (dialog.ShowDialog(this) != DialogResult.OK)
+            return;
+        var home = Installation.HomeIn(dialog.SelectedPath);
+        _error = Installation.Refused(home);
+        if (_error is null)
+        {
+            _home = home;
+            _homeSettled = true;
+            _accept.Text = AcceptText();
+        }
+        PlaceButtons();
+        Invalidate();
+    }
+
+    void LoadLogo(string folder)
+    {
+        _portLogo?.Dispose();
+        _portLogo = null;
         try
         {
             var exe = Target.Exe(folder);
             if (File.Exists(exe))
-                _triforceLogo = Icon.ExtractIcon(exe, 0, 256)?.ToBitmap();
+                _portLogo = Icon.ExtractIcon(exe, 0, 256)?.ToBitmap();
         }
         catch (Exception e)
         {
-            _log.Write($"Scan: could not read Triforce's logo: {e.Message}");
+            _log.Write($"Scan: could not read {Target.Name}'s logo: {e.Message}");
         }
     }
 
     async Task Prepare(string folder, int items)
     {
+        var source = GameSource.Of(Target.PackageIn(folder)) ?? GameSource.None;
         if (Art is null)
-            Art = new KitArt(_log, folder);
+            Art = new KitArt(_log, source);
         else
-            Art.SetFolder(folder);
+            Art.SetSource(source);
         var art = Art;
         var picked = Task.Run(() =>
         {
             try
             {
-                return KitArt.RandomItems(folder, items);
+                return KitArt.RandomItems(source, items);
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
@@ -315,9 +394,11 @@ public sealed class ScanForm : Form
         _items = picked.IsCompletedSuccessfully ? picked.Result : new();
     }
 
+    int FoundExtra => Math.Max(0, _found.Count - 1) * RowStep + _otherGames.Count * ReasonStep + (OwnHome ? HomeStep : 0);
+
     void ResizeFor(Phase phase)
     {
-        var size = phase is Phase.Scanning or Phase.Missing ? new Size(S(560), S(540)) : new Size(S(780), S(660));
+        var size = phase is Phase.Scanning or Phase.Missing ? new Size(S(560), S(540)) : new Size(S(780), S(660) + (phase == Phase.Found ? S(FoundExtra) : 0));
         if (ClientSize == size)
             return;
         var centre = new Point(Location.X + ClientSize.Width / 2, Location.Y + ClientSize.Height / 2);
@@ -336,17 +417,19 @@ public sealed class ScanForm : Form
         _accept.Visible = false;
         _browse.Visible = phase == Phase.Missing;
         _accept.Text = AcceptText();
-        _accept.Enabled = true;
         _busy = false;
-        _back.Visible = phase is Phase.Sharing or Phase.Choices || (phase == Phase.Data && _again is null);
-        _next.Visible = Page;
+        _accept.Enabled = phase != Phase.Found || Installation.Installed || !Asks || Bridged().Count > 0;
+        _change.Visible = false;
+        foreach (var (_, box) in _switches)
+            box.Visible = false;
+        if (phase == Phase.Sharing)
+            PlayHeroes();
         _next.Text = phase != Phase.Choices ? "Next" : _again is null ? "Start" : "Done";
         _share.Enabled = Shares && !ShareLocked;
         if (!Shares)
             _share.Checked = false;
         ShareColour();
-        _share.Visible = phase == Phase.Sharing;
-        _nameField.Visible = phase == Phase.Sharing && Shares;
+        ShowPage();
         _updates.Visible = phase == Phase.Choices && Updater.Channel is not null;
         _updates.Enabled = Updater.Channel is not null;
         _autostart.Visible = phase == Phase.Choices;
@@ -356,9 +439,100 @@ public sealed class ScanForm : Form
         _desktop.Visible = phase == Phase.Choices && Installation.Installed;
         AcceptButton = Page ? _next : _accept;
         PlaceButtons();
-        if (Page)
+        if (_next.Visible)
             _next.Focus();
         Invalidate();
+    }
+
+    bool HeroesAlone => _phase == Phase.Sharing && _sight is Sight.Unseen or Sight.Playing;
+
+    Rectangle HeroesWhole => new(0, S(HeroesTop), ClientSize.Width, ClientSize.Height - S(HeroesTop));
+
+    Rectangle HeroesView => new(S(PageLeft), S(HeroesTop), ClientSize.Width - 2 * S(PageLeft), S(HeroesHeight));
+
+    Rectangle HeroesCaption => new(S(PageLeft), HeroesView.Bottom + S(6), HeroesView.Width, S(40));
+
+    void ShowPage()
+    {
+        var whole = Page && !HeroesAlone;
+        _back.Visible = whole && (_phase != Phase.Data || _again is null);
+        _next.Visible = whole;
+        _share.Visible = whole && _phase == Phase.Sharing;
+        _nameField.Visible = whole && _phase == Phase.Sharing && Shares;
+        ShowHeroes();
+    }
+
+    void ShowHeroes()
+    {
+        if (_heroes is null)
+            return;
+        if (_sight == Sight.Settled && !_share.Checked && _blurred is null)
+            BlurHeroes();
+        _heroes.Visible = _phase == Phase.Sharing && (_sight != Sight.Settled || _share.Checked);
+    }
+
+    void PlayHeroes()
+    {
+        if (_heroes is not null)
+            return;
+        _sight = Sight.Playing;
+        _heroes = new HeroCurve { Enabled = false, TabStop = false, Visible = false, Intro = true, Pace = HeroesPace, Bounds = HeroesWhole };
+        _heroes.Show(WelcomeHeroes.Model());
+        _heroes.IntroPlayed += () => BeginInvoke(ShrinkHeroes);
+        Controls.Add(_heroes);
+        _heroes.BringToFront();
+    }
+
+    void ShrinkHeroes()
+    {
+        if (IsDisposed || _sight != Sight.Playing)
+            return;
+        _sight = Sight.Shrinking;
+        _heroes!.Pace = 1;
+        _since = _shrinkAt = Now;
+        ShowPage();
+        PlaceButtons();
+        _next.Focus();
+    }
+
+    void StepHeroes()
+    {
+        if (_sight != Sight.Shrinking)
+            return;
+        var t = Clamp((Now - _shrinkAt) / ShrinkSeconds);
+        var k = t * t * (3 - 2 * t);
+        var (from, to) = (HeroesWhole, HeroesView);
+        int Between(int a, int b) => (int)Math.Round(a + (b - a) * k);
+        _heroes!.Bounds = Rectangle.FromLTRB(Between(from.Left, to.Left), Between(from.Top, to.Top), Between(from.Right, to.Right), Between(from.Bottom, to.Bottom));
+        if (t < 1)
+            return;
+        _sight = Sight.Settled;
+        ShowHeroes();
+    }
+
+    void BlurHeroes()
+    {
+        var region = Rectangle.Union(HeroesView, HeroesCaption);
+        using var layer = new Bitmap(region.Width, region.Height, PixelFormat.Format32bppArgb);
+        using (var g = Graphics.FromImage(layer))
+        {
+            g.Clear(Kit.Body);
+            using (var view = new Bitmap(HeroesView.Width, HeroesView.Height, PixelFormat.Format32bppArgb))
+            {
+                _heroes!.DrawToBitmap(view, new Rectangle(Point.Empty, view.Size));
+                g.DrawImageUnscaled(view, HeroesView.X - region.X, HeroesView.Y - region.Y);
+            }
+            g.TranslateTransform(-region.X, -region.Y);
+            Words(g, HeroesLine, _label, Kit.Text, HeroesCaption, 1, true);
+        }
+        _blurred = Blurred(Pixels(layer), layer.Width, layer.Height, Math.Max(1, S(4)));
+    }
+
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        base.OnMouseDown(e);
+        if (HeroesAlone)
+            _heroes?.SkipIntro();
     }
 
     void Onward()
@@ -462,8 +636,14 @@ public sealed class ScanForm : Form
         if (_phase == Phase.Found && Age > 1.1 + 0.15 * _found.Count && !_accept.Visible)
         {
             _accept.Visible = true;
+            _browse.Visible = Asks;
+            _change.Visible = Asks && OwnHome;
+            foreach (var (_, box) in _switches)
+                box.Visible = Asks;
+            PlaceButtons();
             _accept.Focus();
         }
+        StepHeroes();
         Invalidate();
     }
 
@@ -473,7 +653,7 @@ public sealed class ScanForm : Form
             return;
         if (_back is null || _next is null)
             return;
-        var row = _phase == Phase.Found ? new[] { _accept }
+        var row = _phase == Phase.Found ? (Asks ? new[] { _browse, _accept } : new[] { _accept })
             : Page ? (_back.Visible ? new[] { _back, _next } : new[] { _next })
             : new[] { _browse };
         var gap = S(16);
@@ -488,23 +668,42 @@ public sealed class ScanForm : Form
             button.Location = new Point(x, ClientSize.Height - button.Height - S(36));
             x += button.Width + gap;
         }
+        foreach (var (port, box) in _switches)
+            box.Location = new Point(S(PageLeft), RowTop(port) + (S(RowStep) - box.Height) / 2);
+        _change.Size = _change.GetPreferredSize(Size.Empty);
+        _change.Location = new Point(ClientSize.Width - S(PageLeft) - _change.Width, RowTop(null) + (S(HomeStep) - _change.Height) / 2);
         _share.Location = new Point(S(PageLeft), S(ShareTop));
         _nameField.Location = new Point(S(PageLeft) + NameLabelWidth, NameTopNow);
-        var y = S(ChoicesTop);
-        var step = Installation.Installed ? S(ShortStep) : S(ChoiceStep);
-        _updates.Location = new Point(S(PageLeft), y);
-        y += step;
-        _autostart.Location = new Point(S(PageLeft), y);
-        y += step;
-        if (Installation.Installed)
+        _spoilers.Location = new Point(S(PageLeft), S(ChoicesTop));
+        _notices.Location = new Point(S(PageLeft), S(ChoicesTop + ChoiceStep));
+        var y = SeparatorTop + S(SeparatorGap);
+        foreach (var box in Installation.Installed ? new[] { _updates, _desktop, _startMenu, _autostart } : new[] { _updates, _autostart })
         {
-            _startMenu.Location = new Point(S(PageLeft), y);
-            y += step;
-            _desktop.Location = new Point(S(PageLeft), y);
-            y += step;
+            box.Location = new Point(S(PageLeft), y);
+            y += S(ShortStep);
         }
-        _spoilers.Location = new Point(S(PageLeft), y);
-        _notices.Location = new Point(S(PageLeft), y + S(ChoiceStep));
+    }
+
+    int RowTop(Port? port)
+    {
+        var y = S(RowsTop);
+        foreach (var (shown, _) in _switches)
+        {
+            if (shown == port)
+                return y;
+            y += S(RowStep) + (_otherGames.ContainsKey(shown.Name) ? S(ReasonStep) : 0);
+        }
+        return y;
+    }
+
+    int SeparatorTop
+    {
+        get
+        {
+            var width = ClientSize.Width - 2 * S(PageLeft);
+            var caption = _path is null ? S(CaptionHeight) : Kit.MeasureText(NoticesCaption, _path, new Size(width, 0), TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix).Height;
+            return _notices.Bottom + S(2) + caption + S(SeparatorGap);
+        }
     }
 
     int ShareLineTop => S(ShareTop) + _share.Height + S(8);
@@ -531,12 +730,14 @@ public sealed class ScanForm : Form
         _error = null;
         _accept.Enabled = false;
         Invalidate();
-        var targets = Port.All.Where(p => _found.ContainsKey(p.Name)).Select(p => _found[p.Name]).ToList();
+        var wanted = Asks ? Bridged() : _config.SetupPorts.Count > 0 ? _config.SetupPorts : _found.Keys.Where(n => !_otherGames.ContainsKey(n)).DefaultIfEmpty(Target.Name).ToList();
+        var targets = Port.All.Where(p => _found.ContainsKey(p.Name) && wanted.Contains(p.Name)).Select(p => _found[p.Name]).ToList();
         var failures = await Task.Run(() => targets.Select(folder => _installer.Install(folder)).Where(o => !o.Ok).Select(o => o.Message).ToList());
         if (IsDisposed)
             return;
         if (failures.Count == 0)
         {
+            _config.SetupPorts = new();
             Onward();
             return;
         }
@@ -548,9 +749,7 @@ public sealed class ScanForm : Form
         Invalidate();
     }
 
-    string? SetupFolder => _found.TryGetValue(Target.Name, out var folder) ? folder : null;
-
-    string AcceptText() => !Installation.Setup || SetupFolder is not { } folder ? "Install the bridge" : SetupFlow.ActionFor(folder) switch
+    string AcceptText() => !Installation.Setup || _home is null || _found.Count == 0 ? "Install the bridge" : SetupFlow.ActionFor(_home) switch
     {
         SetupAction.Update => "Update Ocarina Notes",
         SetupAction.Open => "Open Ocarina Notes",
@@ -559,13 +758,14 @@ public sealed class ScanForm : Form
 
     async void SetupGo()
     {
-        if (_busy || SetupFolder is not { } folder)
+        if (_busy || _home is not { } home || _found.Count == 0)
             return;
         _busy = true;
         _error = null;
         _accept.Enabled = false;
         Invalidate();
-        var step = await Task.Run(() => _setup.Prepare(folder));
+        var (own, found, bridged) = (OwnHome, new Dictionary<string, string>(_found), Bridged());
+        var step = await Task.Run(() => _setup.Prepare(home, own, found, bridged));
         if (IsDisposed)
             return;
         var problem = step.Problem ?? _setup.HandOver(step);
@@ -588,33 +788,27 @@ public sealed class ScanForm : Form
     {
         using var dialog = new FolderBrowserDialog
         {
-            Description = "Choose your Triforce install folder",
-            UseDescriptionForTitle = true
+            Description = "Choose your game's folder. For Longshot or Project ReLink, choose the folder that contains versions.",
+            UseDescriptionForTitle = true,
+            InitialDirectory = Directory.Exists(Installation.UserPrograms) ? Installation.UserPrograms : ""
         };
         if (dialog.ShowDialog(this) != DialogResult.OK)
             return;
-        var folder = dialog.SelectedPath.TrimEnd('\\');
-        var parent = Path.GetDirectoryName(folder);
-        var port = Port.Detect(folder);
-        if (port is null && parent is not null && Port.Detect(parent) is { } above)
+        var (port, folder) = Port.In(dialog.SelectedPath);
+        if (port is null || folder is null)
         {
-            port = above;
-            folder = parent.TrimEnd('\\');
-        }
-        if (port is null)
-        {
-            _error = Installer.NotAPort;
+            _error = Port.NotFound;
             Invalidate();
             return;
         }
-        await Reveal(new Dictionary<string, string> { [port.Name] = folder });
+        await Reveal(new Dictionary<string, string>(_found, StringComparer.OrdinalIgnoreCase) { [port.Name] = folder });
     }
 
     void Accept()
     {
         foreach (var port in Port.All)
             if (_found.TryGetValue(port.Name, out var folder))
-                _config.GameFolder = folder;
+                _config.SetFolder(port, folder);
         DialogResult = DialogResult.OK;
         Close();
     }
@@ -623,7 +817,7 @@ public sealed class ScanForm : Form
     {
         _timer.Dispose();
         _fallback?.Dispose();
-        _triforceLogo?.Dispose();
+        _portLogo?.Dispose();
         _blurred?.Dispose();
         foreach (var item in _items)
             item.Dispose();
@@ -668,12 +862,12 @@ public sealed class ScanForm : Form
                 Glow(g, Centre, S(210), S(160), 0.13);
                 PaintLogo(g, Centre, small ? 0.55f : 0.75f, 0.35);
                 Title(g, "Couldn't find your game", Kit.Text, EaseOut(Clamp(Age / 0.4)), small ? 215 : 305);
-                Line(g, "Browse for your Triforce install folder to continue.", Kit.Text, S(small ? 262 : 352), EaseOut(Clamp((Age - 0.2) / 0.4)), _label);
+                Line(g, "Browse for your game's folder to continue.", Kit.Text, S(small ? 262 : 352), EaseOut(Clamp((Age - 0.2) / 0.4)), _label);
                 if (_error is not null)
-                    Line(g, "That folder isn't a Triforce install.", Kit.Rim, S(small ? 300 : 390), 1, _label);
-                Line(g, "We're looking for these two files together in one folder:", Kit.Muted, S(small ? 338 : 428), EaseOut(Clamp((Age - 0.3) / 0.4)));
-                Line(g, "Triforce.exe", Kit.Gold, S(small ? 368 : 460), EaseOut(Clamp((Age - 0.4) / 0.4)), _files);
-                Line(g, "triforce_vk.dll", Kit.Gold, S(small ? 402 : 496), EaseOut(Clamp((Age - 0.5) / 0.4)), _files);
+                    Line(g, "The game wasn't found in that folder.", Kit.Rim, S(small ? 300 : 390), 1, _label);
+                Line(g, "Ocarina Notes works with these versions of the game:", Kit.Muted, S(small ? 338 : 428), EaseOut(Clamp((Age - 0.3) / 0.4)));
+                Line(g, "Triforce, Longshot, Hookshot,", Kit.Gold, S(small ? 368 : 460), EaseOut(Clamp((Age - 0.4) / 0.4)), _files);
+                Line(g, "HeyListen, Project ReLink, Ocarina Reborn", Kit.Gold, S(small ? 402 : 496), EaseOut(Clamp((Age - 0.5) / 0.4)), _files);
                 break;
         }
     }
@@ -711,53 +905,25 @@ public sealed class ScanForm : Form
 
     void PaintSharing(Graphics g)
     {
-        PaintTopGlow(g, Appear(0));
-        Kit.DrawText(g, "Heroes of Time", _hero, new Rectangle(0, S(PageTitle), ClientSize.Width, S(56)), Fade(Kit.Text, Appear(0)),
+        var arrived = _sight == Sight.Playing ? Appear(0) : 1;
+        Glow(g, new PointF(ClientSize.Width / 2f, S(10)), S(340), S(HeroesTop - 10), 0.30 * arrived);
+        Kit.DrawText(g, "Heroes of Time", _hero, new Rectangle(0, S(14), ClientSize.Width, S(HeroesTop - 14)), Fade(Kit.Text, arrived),
             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+        if (HeroesAlone)
+            return;
         var width = ClientSize.Width - 2 * S(PageLeft);
-        var heroes = new Rectangle(S(PageLeft), S(102), width, S(118));
-        var facts = new Rectangle(S(PageLeft), heroes.Bottom + S(6), width, S(116));
-        var caption = new Rectangle(S(PageLeft), facts.Bottom + S(6), width, S(40));
-        var description = "See what other heroes at your point in the adventure had done, and how you compare";
-        if (_share.Checked)
-        {
-            _examples.Heroes(g, heroes, Appear(0.1), _label, _path);
-            _examples.Facts(g, facts, Appear(0.28), _label, _path);
-            Words(g, description, _label, Kit.Text, caption, Appear(0.2), true);
-        }
+        if (_share.Checked || _blurred is null)
+            Words(g, HeroesLine, _label, Kit.Text, HeroesCaption, Appear(0.2), true);
         else
         {
-            var region = Rectangle.Union(heroes, caption);
-            region.Inflate(S(4), S(4));
-            region.Intersect(new Rectangle(0, 0, ClientSize.Width, ClientSize.Height));
-            using var layer = new Bitmap(region.Width, region.Height);
-            using (var lg = Graphics.FromImage(layer))
-            {
-                lg.Clear(Kit.Body);
-                lg.TranslateTransform(-region.X, -region.Y);
-                _examples.Heroes(lg, heroes, Appear(0.1), _label, _path);
-                _examples.Facts(lg, facts, Appear(0.28), _label, _path);
-                Words(lg, description, _label, Kit.Text, caption, Appear(0.2), true);
-            }
-            DrawBlurred(g, layer, region);
+            var region = Rectangle.Union(HeroesView, HeroesCaption);
+            Draw(g, _blurred, new RectangleF(region.X, region.Y, region.Width, region.Height), 1);
         }
         var below = new Rectangle(S(PageLeft), ShareLineTop, width, NameTopNow - ShareLineTop - S(8));
         Words(g, SharingLine(), _path, Kit.Faint, below, Appear(0.4));
         if (_nameField.Visible)
             Kit.DrawText(g, "Online name (optional)", _label, new Rectangle(S(PageLeft), NameTopNow, NameLabelWidth, _nameField.Height), Fade(Kit.Text, Appear(0.4)),
                 TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter);
-    }
-
-    void DrawBlurred(Graphics g, Bitmap layer, Rectangle region)
-    {
-        var pixels = Pixels(layer);
-        if (_blurred is null || _blurred.Width != layer.Width || _blurred.Height != layer.Height || _blurredSource is null || !pixels.SequenceEqual(_blurredSource))
-        {
-            _blurred?.Dispose();
-            _blurred = Blurred(pixels, layer.Width, layer.Height, Math.Max(1, S(4)));
-            _blurredSource = pixels;
-        }
-        Draw(g, _blurred, new RectangleF(region.X, region.Y, region.Width, region.Height), 1);
     }
 
     string SharingLine()
@@ -791,6 +957,8 @@ public sealed class ScanForm : Form
             Words(g, UpdatesFromSource, _path, Kit.Faint, new Rectangle(S(PageLeft), _updates.Top + (_updates.Height - S(24)) / 2, width, S(24)), Appear(0.1));
         Words(g, SpoilersCaption, _path, Kit.Faint, new Rectangle(S(PageLeft), _spoilers.Bottom + S(2), width, S(CaptionHeight)), Appear(0.1));
         Words(g, NoticesCaption, _path, Kit.Faint, new Rectangle(S(PageLeft), _notices.Bottom + S(2), width, S(CaptionHeight)), Appear(0.1));
+        using var separator = new Pen(Fade(Kit.Frame, Appear(0.1)), Math.Max(1, S(1)));
+        g.DrawLine(separator, S(PageLeft), SeparatorTop, ClientSize.Width - S(PageLeft), SeparatorTop);
     }
 
     void Line(Graphics g, string text, Color colour, int y, double alpha, Font? face = null) =>
@@ -856,49 +1024,61 @@ public sealed class ScanForm : Form
         }
 
         var scale = (float)EaseBack(Clamp(t / 0.7));
-        PaintLogo(g, centre, scale, Clamp(t / 0.35), _triforceLogo);
+        PaintLogo(g, centre, scale, Clamp(t / 0.35), _portLogo);
     }
 
     void PaintFound(Graphics g)
     {
         var t = Age;
-        Title(g, "Game found", Kit.Text, EaseOut(Clamp((t - 0.45) / 0.4)));
-        var y = S(362);
+        Title(g, _found.Count == 1 ? "Game found" : "Games found", Kit.Text, EaseOut(Clamp((t - 0.45) / 0.4)));
         var index = 0;
-        foreach (var port in Port.All)
+        foreach (var (port, box) in _switches)
         {
-            if (!_found.TryGetValue(port.Name, out var folder))
-                continue;
+            var folder = _found[port.Name];
             var a = EaseOut(Clamp((t - 0.7 - index * 0.15) / 0.4));
-            var named = _versions.TryGetValue(port.Name, out var version) ? $"{port.Name} {version}" : port.Name;
-            DetectedLine(g, $"{named} detected at", folder, y + (int)((1 - a) * S(10)), a);
-            y += S(34);
-            if (_otherGames.TryGetValue(port.Name, out var other))
+            var y = RowTop(port) + (int)((1 - a) * S(10));
+            if (Asks)
             {
-                Line(g, other, Kit.Rim, y - S(4), a);
-                y += S(30);
+                var left = S(PageLeft) + box.Width + S(12);
+                Kit.DrawText(g, folder, _path, new Rectangle(left, y, ClientSize.Width - S(PageLeft) - left, S(RowStep)), Fade(Kit.Text, a),
+                    TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter | TextFormatFlags.PathEllipsis);
             }
+            else
+                DetectedLine(g, $"{box.Text} detected at", folder, y, a);
+            if (_otherGames.TryGetValue(port.Name, out var other))
+                Line(g, other, Kit.Rim, y + S(RowStep), a);
             index++;
         }
+        var below = RowTop(null);
         var shown = EaseOut(Clamp((t - 0.9 - index * 0.15) / 0.4));
-        Line(g, FoundLine(), Kit.Muted, y + S(14), shown);
+        if (Asks && OwnHome)
+        {
+            var flags = TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter;
+            var width = Kit.MeasureText("Install in ", _label, Size.Empty, flags).Width;
+            Kit.DrawText(g, "Install in", _label, new Rectangle(S(PageLeft), below, width, S(HomeStep)), Fade(Kit.Gold, shown), flags);
+            Kit.DrawText(g, _home!, _path, new Rectangle(S(PageLeft) + width, below, _change.Left - S(12) - S(PageLeft) - width, S(HomeStep)), Fade(Kit.Text, shown), flags | TextFormatFlags.PathEllipsis);
+            below += S(HomeStep);
+        }
+        Line(g, FoundLine(), Kit.Muted, below + S(14), shown);
         if (_busy)
-            Line(g, Installation.Setup && SetupFolder is { } folder && SetupFlow.ActionFor(folder) != SetupAction.Install
-                ? SetupFlow.ActionFor(folder) == SetupAction.Update ? "Updating…" : "Opening…"
-                : "Installing…", Kit.Gold, y + S(98), 1);
+            Line(g, Installation.Setup && _home is not null && SetupFlow.ActionFor(_home) is var action and not SetupAction.Install
+                ? action == SetupAction.Update ? "Updating…" : "Opening…"
+                : "Installing…", Kit.Gold, below + S(98), 1);
         else if (_error is not null)
-            Line(g, _error, Kit.Rim, y + S(98), 1);
+            Line(g, _error, Kit.Rim, below + S(98), 1);
     }
 
     string FoundLine()
     {
-        if (!Installation.Setup || SetupFolder is not { } folder)
-            return "Ocarina Notes adds a small bridge beside the game's executable, a winhttp.dll that lets the game reach this app. It changes nothing in the game, and Settings removes it any time.";
-        return SetupFlow.ActionFor(folder) switch
+        if (!Installation.Setup || _home is null)
+            return "Ocarina Notes adds a small bridge beside the game's executable, a winmm.dll that lets the game reach this app. It changes nothing in the game, and Settings removes it any time.";
+        var place = OwnHome ? $"in {_home}" : "in this Triforce";
+        return SetupFlow.ActionFor(_home) switch
         {
-            SetupAction.Open => "Ocarina Notes is already installed in this Triforce.",
-            SetupAction.Update => $"An older Ocarina Notes is installed in this Triforce. Updating it to {Updater.CurrentText} keeps everything it collected.",
-            _ => "Ocarina Notes installs itself in Triforce's folder, in a folder of its own, and adds a small bridge beside the game's executable that lets the game reach it. It changes nothing in the game."
+            SetupAction.Open => $"Ocarina Notes is already installed {place}.",
+            SetupAction.Update => $"An older Ocarina Notes is installed {place}. Updating it to {Updater.CurrentText} keeps everything it collected.",
+            _ when OwnHome => "Ocarina Notes installs itself in this folder and adds a small bridge beside each game's executable that lets the game reach it. It changes nothing in the game.",
+            _ => "Ocarina Notes installs itself in Triforce's folder, in a folder of its own, and adds a small bridge beside each game's executable that lets the game reach it. It changes nothing in the game."
         };
     }
 

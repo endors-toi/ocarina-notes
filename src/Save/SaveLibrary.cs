@@ -36,6 +36,10 @@ public sealed class LibrarySave
 
     public RunInfo? Run { get; set; }
 
+    public string? Port { get; set; }
+
+    public string CopiedFrom => Port ?? OcarinaNotes.Port.Triforce.Name;
+
     public string Folder => SaveLibrary.FolderOf(Id);
 
     public string Copy => Path.Combine(Folder, SaveLibrary.CopyFolder);
@@ -75,18 +79,18 @@ public sealed class SaveLibrary
 
     readonly Logger _log;
     readonly SaveTrail _trail;
-    readonly string _game;
+    readonly PortPlace _place;
     readonly object _lock = new();
     readonly List<LibrarySave> _saves = new();
     readonly Dictionary<string, DateTime> _placed = new(StringComparer.OrdinalIgnoreCase);
     string? _active;
     string? _switched;
 
-    SaveLibrary(Logger log, SaveTrail trail, string game)
+    SaveLibrary(Logger log, SaveTrail trail, PortPlace place)
     {
         _log = log;
         _trail = trail;
-        _game = game;
+        _place = place;
     }
 
     public string? Told { get; private set; }
@@ -98,6 +102,8 @@ public sealed class SaveLibrary
     public static string FolderOf(string id) => Path.Combine(Root, id);
 
     public event Action? Changed;
+
+    public event Action<LibrarySave, SaveSet>? Kept;
 
     public IReadOnlyList<LibrarySave> Saves
     {
@@ -123,11 +129,11 @@ public sealed class SaveLibrary
             return _saves.FirstOrDefault(s => s.Id == id);
     }
 
-    public static SaveLibrary Open(Logger log, string liveFolder, SaveTrail trail)
+    public static SaveLibrary Open(Logger log, PortPlace place, SaveTrail trail)
     {
-        var library = new SaveLibrary(log, trail, liveFolder);
+        var library = new SaveLibrary(log, trail, place);
         library.Load();
-        library.Begin(liveFolder);
+        library.Begin();
         DataDir.Pair(library.Active!.Folder);
         return library;
     }
@@ -168,7 +174,8 @@ public sealed class SaveLibrary
                 Place = record["place"]?.GetValue<string>(),
                 Saved = Time(record["saved"]),
                 PlayId = record["play_id"]?.GetValue<uint>(),
-                Run = RunInfo.FromJson(record["run"])
+                Run = RunInfo.FromJson(record["run"]),
+                Port = record["port"]?.GetValue<string>()
             };
             if (record["seen"]?.AsObject() is { } seen)
                 foreach (var (slot, hashes) in seen)
@@ -204,14 +211,16 @@ public sealed class SaveLibrary
             WriteLocked(save);
     }
 
-    void Begin(string liveFolder)
+    string PortName => _place.Port.Name;
+
+    void Begin()
     {
-        var live = ReadLive(liveFolder);
+        var live = ReadLive(out var none);
         lock (_lock)
         {
             if (_saves.Count == 0)
             {
-                var first = NewLocked("Port");
+                var first = NewLocked($"Port {PortName}");
                 _active = first.Id;
                 _log.Write("Saves: the library is empty; a save waits for the game's save");
                 WriteLocked(first);
@@ -221,17 +230,21 @@ public sealed class SaveLibrary
             WriteIndexLocked();
         }
         if (live is null)
+        {
+            if (none && Active is { } held && held.CopiedFrom != PortName)
+                Await();
             return;
+        }
         var recognised = Recognise(live);
         if (Active is { HasCopy: false } empty && (recognised.Save is null || recognised.Save == empty))
         {
-            Refresh(empty, live, recognised.At);
+            Refresh(empty, live, PortName, recognised.At);
             _log.Write($"Saves: the live save {live.Profile} becomes {empty.Id}'s");
             return;
         }
         if (recognised.Save is null)
         {
-            var added = Add(live, "Port", null, recognised.At);
+            var added = Add(live, $"Port {PortName}", null, PortName, recognised.At);
             if (added is null)
                 return;
             SetActive(added.Id);
@@ -240,7 +253,7 @@ public sealed class SaveLibrary
         }
         if (Active is { Begun: true } begun && recognised.Save != begun)
         {
-            if (Awaits(live) && _trail.Hears())
+            if (begun.CopiedFrom == PortName && Awaits(live) && _trail.Hears())
             {
                 _log.Write($"Saves: {begun.Id} is the new game being played; it waits for its first save");
                 return;
@@ -254,14 +267,26 @@ public sealed class SaveLibrary
         if (recognised.Save.Id != Active?.Id)
             SetActive(recognised.Save.Id);
         if (recognised.Save.Id == Active?.Id)
-            Refresh(recognised.Save, live);
+            Refresh(recognised.Save, live, PortName);
     }
 
-    public LibrarySave? Holder(SaveSet set)
+    void Await()
+    {
+        LibrarySave empty;
+        lock (_lock)
+            empty = _saves.FirstOrDefault(s => !s.HasCopy && s.CopiedFrom == PortName) ?? NewLocked($"Port {PortName}");
+        var left = Active;
+        SetActive(empty.Id);
+        if (left is { Begun: true })
+            Discard(left);
+        _log.Write($"Saves: {PortName} has no save yet; {empty.Id} waits for its first");
+    }
+
+    public LibrarySave? Holder(SaveSet set, string port)
     {
         var at = (IsPlayed(set) ? Played(set, null) : Written(set)) ?? set.Newest;
         lock (_lock)
-            return Exact(set, at?.PlayId) ?? Playing(set, at, false)?.Save;
+            return Exact(set, at?.PlayId) ?? Playing(set, at, false)?.Save ?? Across(at, port);
     }
 
     public bool Awaits(SaveSet live) =>
@@ -284,10 +309,20 @@ public sealed class SaveLibrary
     {
         LibrarySave save;
         lock (_lock)
+        {
             save = NewLocked(NewGameOrigin);
+            save.Port = PortName;
+            WriteLocked(save);
+        }
         Changed?.Invoke();
         return save;
     }
+
+    LibrarySave? Across(SaveSlot? at, string port) =>
+        at?.PlayId is { } id
+            ? _saves.Where(s => s.PlayId == id && s.HasCopy && s.CopiedFrom != port && s.Saved is not null && at.Saved < s.Saved)
+                .OrderByDescending(s => s.Id == _active).ThenByDescending(s => s.Saved).FirstOrDefault()
+            : null;
 
     LibrarySave? Exact(SaveSet set, uint? id) =>
         _saves.FirstOrDefault(s => s.Files is { } mine && SaveSet.SameFiles(mine, set.Files) && (id is null || s.PlayId is null || s.PlayId == id));
@@ -318,13 +353,19 @@ public sealed class SaveLibrary
     public static bool InLibrary(string folder) =>
         Path.GetFullPath(folder).StartsWith(Path.TrimEndingDirectorySeparator(Path.GetFullPath(Root)) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
 
-    SaveSet? ReadLive(string folder)
+    SaveSet? ReadLive(out bool none)
     {
+        none = false;
         try
         {
-            var root = LiveSave.SaveRoot(folder);
-            if (root.Length == 0 || SaveSet.ProfileIn(root) is not { } profile)
+            var root = _place.SaveRoot;
+            if (root.Length == 0)
                 return null;
+            if (SaveSet.ProfileIn(root) is not { } profile)
+            {
+                none = Directory.Exists(_place.Folder);
+                return null;
+            }
             var set = SaveSet.Read(profile, null);
             return set.Problems.Count == 0 && set.Newest is not null ? set : null;
         }
@@ -344,17 +385,22 @@ public sealed class SaveLibrary
         }
     }
 
-    DateTime? PlacedAt(string root)
+    DateTime? PlacedHere()
     {
+        if (_place.Folder.Length == 0 || _place.Port != Port.Triforce)
+            return null;
+        var root = _place.UserRoot;
         lock (_lock)
             return _placed.TryGetValue(Path.GetFileName(Path.TrimEndingDirectorySeparator(root)), out var at) ? at : null;
     }
 
     public SaveTouch? LastTouch()
     {
-        if (_game.Length == 0)
+        if (_place.Folder.Length == 0)
             return null;
-        return _trail.Last(TriforceFiles.PlayedFile(_game), id => GameSessions.FileOf(_game, id), PlacedAt(TriforceFiles.EffectiveRoot(_game)));
+        return _place.Port == Port.Triforce
+            ? _trail.Last(run => run.RunId is { } id && GameSessions.FileOf(_place.Folder, id) == TriforceFiles.PlayedFile(_place.Folder), PlacedHere())
+            : _trail.Last(run => GameSessions.Tied(_place, run), null);
     }
 
     public SaveSlot? Latest(SaveSet set) =>
@@ -363,31 +409,33 @@ public sealed class SaveLibrary
     public static SaveSlot? Written(SaveSet set) =>
         TriforceFiles.CardSlot(set.Folder) is { } name ? set.Slot(name) : null;
 
+    SaveSlot? Recorded(SaveSet live) => _place.Port == Port.Triforce ? Written(live) : PlayLog.LastSlot(live);
+
     public SaveSlot? Played(SaveSet live, GameDataTable? table)
     {
         if (LastTouch() is not { } touch)
-            return Written(live);
+            return Recorded(live);
         if (touch.Slot != SaveTouch.Temporary)
-            return touch.In(live) ?? Written(live);
+            return touch.In(live) ?? Recorded(live);
         try
         {
-            return TriforceFiles.TemporarySave(_game) is { } path ? SaveSlot.ReadTemporary(path, table) : Written(live);
+            return _place.TemporarySave() is { } path ? SaveSlot.ReadTemporary(path, table) : Recorded(live);
         }
         catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException)
         {
-            return Written(live);
+            return Recorded(live);
         }
     }
 
     bool IsPlayed(SaveSet set) =>
-        _game.Length > 0
+        _place.Folder.Length > 0
         && Path.GetDirectoryName(Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(set.Folder)) ?? "") is { } root
-        && TriforceFiles.SameRoot(root, TriforceFiles.EffectiveRoot(_game));
+        && TriforceFiles.SameRoot(root, _place.UserRoot);
 
     public Recognition Recognise(SaveSet live)
     {
         var at = Played(live, null) ?? live.Newest;
-        var placed = _game.Length > 0 ? PlacedAt(TriforceFiles.EffectiveRoot(_game)) : null;
+        var placed = PlacedHere();
         lock (_lock)
             return RecogniseLocked(live, at, placed) with { At = at };
     }
@@ -400,6 +448,8 @@ public sealed class SaveLibrary
             return playing;
         if (at?.PlayId is not { } id)
             return new Recognition(null, "no play data id");
+        if (Across(at, PortName) is { } across)
+            return new Recognition(across, $"play data id {id}, further on in {across.CopiedFrom}");
         if (_saves.Any(s => s.PlayId == id))
             return new Recognition(null, $"an older copy of play data id {id}");
         if (_saves.FirstOrDefault(s => s.Id == _active) is { Fresh: true } fresh && placed is { } put && put >= fresh.Created.AddSeconds(-1))
@@ -407,7 +457,7 @@ public sealed class SaveLibrary
         return new Recognition(null, $"a new play data id {id}");
     }
 
-    public LibrarySave? Add(SaveSet set, string origin, string? name, SaveSlot? at = null)
+    public LibrarySave? Add(SaveSet set, string origin, string? name, string? port, SaveSlot? at = null)
     {
         LibrarySave save;
         lock (_lock)
@@ -415,7 +465,7 @@ public sealed class SaveLibrary
             save = NewLocked(origin);
             save.Name = name;
         }
-        if (!Refresh(save, set, at))
+        if (!Refresh(save, set, port, at))
         {
             Discard(save);
             return null;
@@ -472,14 +522,52 @@ public sealed class SaveLibrary
         return save;
     }
 
-    public bool Refresh(LibrarySave save, SaveSet set, SaveSlot? at = null) => Store(save, set, set.Files, true, at);
+    bool KeepsAhead(LibrarySave save, SaveSet set, string? port)
+    {
+        if (!save.HasCopy || port is null || save.CopiedFrom == port || save.Saved is not { } kept || save.PlayId is not { } id)
+            return false;
+        var mine = set.Slots.Where(s => s.PlayId == id && s.Saved is not null).ToList();
+        if (mine.Count == 0 || mine.Max(s => s.Saved) >= kept)
+            return false;
+        lock (_lock)
+            if (See(save, mine))
+            {
+                WriteLocked(save);
+                _log.Write($"Saves: {port} holds {save.Id} at an earlier point than its copy, from {save.CopiedFrom}; the copy stays as it is");
+            }
+        return true;
+    }
+
+    public bool Behind(DateTime saved) => Active is { } active && active.CopiedFrom != PortName && active.Saved is { } kept && saved < kept;
+
+    static bool See(LibrarySave save, IEnumerable<SaveSlot> slots)
+    {
+        var added = false;
+        foreach (var slot in slots)
+        {
+            if (!save.Seen.TryGetValue(slot.Name, out var seen))
+                save.Seen[slot.Name] = seen = new HashSet<string>(StringComparer.Ordinal);
+            added |= seen.Add(slot.Hash);
+        }
+        return added;
+    }
+
+    public bool Refresh(LibrarySave save, SaveSet set, string? port, SaveSlot? at = null)
+    {
+        if (KeepsAhead(save, set, port))
+            return true;
+        if (!Store(save, set, set.Files, true, at, port))
+            return false;
+        Kept?.Invoke(save, set);
+        return true;
+    }
 
     static SaveSlot? Head(LibrarySave save, SaveSet set, SaveSlot? at) =>
         save.PlayId is { } mine
             ? set.Slots.Where(s => s.PlayId == mine && s.Saved is not null).MaxBy(s => s.Saved)
             : at ?? Written(set) ?? set.Newest;
 
-    bool Store(LibrarySave save, SaveSet set, IReadOnlyDictionary<string, string> files, bool whole, SaveSlot? at = null)
+    bool Store(LibrarySave save, SaveSet set, IReadOnlyDictionary<string, string> files, bool whole, SaveSlot? at = null, string? port = null)
     {
         if (save.Files is { } kept && SaveSet.SameFiles(kept, files))
             return true;
@@ -538,12 +626,10 @@ public sealed class SaveLibrary
             save.Saved = head?.Saved;
             save.Place = head?.Caption.Place;
             save.PlayId = head?.PlayId;
-            foreach (var slot in whole ? set.Slots.Where(s => head?.PlayId is not { } id || s.PlayId == id) : Array.Empty<SaveSlot>())
-            {
-                if (!save.Seen.TryGetValue(slot.Name, out var seen))
-                    save.Seen[slot.Name] = seen = new HashSet<string>(StringComparer.Ordinal);
-                seen.Add(slot.Hash);
-            }
+            if (port is not null)
+                save.Port = port;
+            if (whole)
+                See(save, set.Slots.Where(s => head?.PlayId is not { } id || s.PlayId == id));
             WriteLocked(save);
         }
         Changed?.Invoke();
@@ -671,6 +757,8 @@ public sealed class SaveLibrary
             record["run"] = run.ToJson();
         if (save.PlayId is { } play)
             record["play_id"] = play;
+        if (save.Port is not null)
+            record["port"] = save.Port;
         if (save.Files is { } files)
             record["files"] = new JsonObject(files.OrderBy(f => f.Key, StringComparer.OrdinalIgnoreCase).Select(f => KeyValuePair.Create(f.Key, (JsonNode?)JsonValue.Create(f.Value))));
         Atomic(Path.Combine(save.Folder, SaveRecord), record);

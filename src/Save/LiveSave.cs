@@ -13,18 +13,18 @@ public sealed class LiveSave : IDisposable
     FileSystemWatcher? _watcher;
     FileSystemWatcher? _filesWatcher;
     string? _watchedRoot;
-    string _folder;
+    readonly PortPlace _place;
     SaveSet? _current;
     bool _typed;
     bool _disposed;
 
     public event Action<SaveSet>? Changed;
 
-    public LiveSave(Logger log, string folder, GameData table)
+    public LiveSave(Logger log, PortPlace place, GameData table)
     {
         _log = log;
         _table = table;
-        _folder = folder;
+        _place = place;
         _timer = new System.Threading.Timer(_ => Read(), null, Timeout.Infinite, Timeout.Infinite);
         table.Ready += Refresh;
         Refresh();
@@ -39,29 +39,7 @@ public sealed class LiveSave : IDisposable
         }
     }
 
-    public string Folder
-    {
-        get
-        {
-            lock (_lock)
-                return _folder;
-        }
-    }
-
-    public static string SaveRoot(string folder) => string.IsNullOrEmpty(folder) ? "" : Path.Combine(TriforceFiles.EffectiveRoot(folder), "save");
-
-    public void SetFolder(string folder)
-    {
-        lock (_lock)
-        {
-            if (string.Equals(folder, _folder, StringComparison.OrdinalIgnoreCase))
-                return;
-            _folder = folder;
-            _current = null;
-            StopWatching();
-        }
-        Refresh();
-    }
+    public PortPlace Place => _place;
 
     public void Refresh()
     {
@@ -89,15 +67,13 @@ public sealed class LiveSave : IDisposable
         {
             try
             {
-                string folder;
                 lock (_lock)
                 {
                     if (_disposed)
                         return;
-                    folder = _folder;
                 }
-                var root = SaveRoot(folder);
-                Watch(root, folder);
+                var root = _place.SaveRoot;
+                Watch(root);
                 if (root.Length == 0 || !Directory.Exists(root))
                 {
                     Finding("no-folder:" + root, $"no save folder at {root}; the game's save is not read");
@@ -115,7 +91,7 @@ public sealed class LiveSave : IDisposable
                 bool changed;
                 lock (_lock)
                 {
-                    if (_disposed || !string.Equals(folder, _folder, StringComparison.OrdinalIgnoreCase))
+                    if (_disposed)
                         return;
                     changed = _current is null || !SaveSet.SameFiles(_current.Files, set.Files)
                         || !string.Equals(_current.Folder, set.Folder, StringComparison.OrdinalIgnoreCase)
@@ -133,17 +109,17 @@ public sealed class LiveSave : IDisposable
         }
     }
 
-    void Watch(string root, string folder)
+    void Watch(string root)
     {
         lock (_lock)
         {
-            if (_filesWatcher is null && folder.Length > 0 && Directory.Exists(folder))
+            if (_filesWatcher is null && _place.Mover is { } mover && Directory.Exists(mover.Folder))
             {
                 try
                 {
-                    var files = new FileSystemWatcher(folder, "triforce_files.txt")
+                    var files = new FileSystemWatcher(mover.Folder, mover.Names)
                     {
-                        NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName
+                        NotifyFilter = mover.Written ? NotifyFilters.LastWrite | NotifyFilters.FileName : NotifyFilters.FileName
                     };
                     files.Created += (_, _) => Soon();
                     files.Changed += (_, _) => Soon();
@@ -154,7 +130,7 @@ public sealed class LiveSave : IDisposable
                 }
                 catch (Exception e)
                 {
-                    Finding("files-watch", $"the save files list {folder} cannot be watched: {e.Message}");
+                    Finding("files-watch", $"what says which save plays, in {mover.Folder}, cannot be watched: {e.Message}");
                 }
             }
             if (string.Equals(root, _watchedRoot, StringComparison.OrdinalIgnoreCase))

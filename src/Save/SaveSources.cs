@@ -16,16 +16,17 @@ public static class SaveSources
     const int DriveDepth = 7;
     const int SaveDepth = 5;
 
-    static readonly (string Folder, string Name)[] Emulators = { ("lichii", "Lichii"), ("eden", "Eden"), ("fritchii", "Fritchii") };
+    static readonly (string Folder, string Name)[] Emulators = { ("eden", "Lichii or Fritchii"), ("fritchii", "Fritchii") };
 
     public static readonly SaveSource[] Ports =
     {
-        new("Triforce", "Triforce.exe", "triforce_vk.dll", UserSaves),
-        new("HeyListen", "HeyListen.exe", "hookshot_vk.dll", UserSaves),
-        new("Longshot", "longshot-game.exe", "longshot_vk.dll", LongshotSaves),
-        new("Longshot", "longshot.exe", "longshot_vk.dll", LongshotSaves),
-        new("Project ReLink", "relink-game.exe", "relink_vk.dll", UserSaves),
-        new("Ocarina Reborn", "ocarina_reborn.exe", "ocarina_reborn_vk.dll", UserSaves),
+        Of(Port.ByName("Triforce")),
+        Of(Port.ByName("Hookshot")),
+        Of(Port.ByName("HeyListen")),
+        Of(Port.ByName("Longshot")),
+        new("Longshot", "longshot.exe", "longshot_vk.dll", dir => PortPlace.Of(Port.ByName("Longshot"), dir).SaveRoots),
+        Of(Port.ByName("Project ReLink")),
+        Of(Port.ByName("Ocarina Reborn")),
         new("NX2navi", "ocarina.exe", null, ProfileSaves),
         new("NX2Saria", "nx2saria.exe", @"romfs\romfs.bin", ProfileSaves),
         new("Rekarina", "Rekarina.exe", @"exefs\main.npdm", ProfileSaves)
@@ -36,32 +37,12 @@ public static class SaveSources
 
     static string AppData => Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
 
-    static string GameFolder(string exeDir) =>
-        string.Equals(Path.GetFileName(Path.TrimEndingDirectorySeparator(exeDir)), "bin", StringComparison.OrdinalIgnoreCase) && Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(exeDir)) is { } parent
-            ? parent
-            : exeDir;
+    static SaveSource Of(Port port) => new(port.Name, port.ExeName, port.RendererName, dir => RootsOf(port, GameFolder(port, dir)));
 
-    static IEnumerable<string> UserSaves(string exeDir) => new[] { Path.Combine(GameFolder(exeDir), "user", "save") };
+    static IEnumerable<string> RootsOf(Port port, string folder) =>
+        port == Port.Triforce ? new[] { Path.Combine(TriforceFiles.RootOf(folder, 1), "save") } : PortPlace.Of(port, folder).SaveRoots;
 
-    static IEnumerable<string> LongshotSaves(string exeDir)
-    {
-        var game = GameFolder(exeDir);
-        var roots = new List<string>
-        {
-            Path.Combine(game, "user", "save"),
-            Path.GetFullPath(Path.Combine(game, "..", "..", "profile", "saves", "save"))
-        };
-        for (var dir = game; dir is not null; dir = Path.GetDirectoryName(dir))
-        {
-            var profiles = Path.Combine(dir, "profiles");
-            if (!Directory.Exists(Path.Combine(dir, "versions")) || !Directory.Exists(profiles))
-                continue;
-            foreach (var profile in Directory.EnumerateDirectories(profiles))
-                roots.Add(Path.Combine(profile, "saves", "save"));
-            break;
-        }
-        return roots;
-    }
+    static string GameFolder(Port port, string exeDir) => port.FolderOf(Path.Combine(exeDir, port.ExeName)) ?? exeDir;
 
     static IEnumerable<string> ProfileSaves(string exeDir) => new[] { Path.Combine(exeDir, "profile") };
 
@@ -88,9 +69,10 @@ public static class SaveSources
                 }
         }
 
-        if (config.GameFolder.Length > 0)
-            Offer("Triforce", UserSaves(config.GameFolder), false);
-        Offer("Longshot", new[] { Path.Combine(AppData, "Longshot", "save") }, false);
+        foreach (var (port, folder) in config.KnownPorts())
+            Offer(port.Name, RootsOf(port, folder), false);
+        foreach (var port in Port.All.Where(p => p.Launcher is not null))
+            Offer(port.Name, new[] { Path.Combine(AppData, port.Launcher!, "save") }, false);
         foreach (var (folder, name) in Emulators)
             Offer(name, new[] { Path.Combine(AppData, folder, "nand", "user", "save") }, true);
         foreach (var source in Ports)

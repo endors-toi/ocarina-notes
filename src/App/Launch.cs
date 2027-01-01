@@ -9,6 +9,7 @@ public sealed class Launch : ApplicationContext
     readonly Config _config;
     readonly Logger _log;
     readonly bool _tray;
+    readonly string? _wanted;
     readonly bool _carried;
     TrayApp? _app;
 
@@ -17,6 +18,8 @@ public sealed class Launch : ApplicationContext
         _config = config;
         _log = log;
         _tray = args.Contains(Autostart.TrayFlag);
+        _wanted = Installation.Argument(args, TrayApp.PortFlag);
+        Follow();
         var installing = Installation.Installed && args.Contains(Installation.InstalledFlag);
         _carried = installing && config.Welcomed;
         if (Installation.Installed && args.Contains(Installation.UninstallFlag))
@@ -45,6 +48,7 @@ public sealed class Launch : ApplicationContext
                 ExitThread();
                 return;
             }
+            Follow();
             _config.Save(DataDir.Config);
             Start(art, !_tray);
             if (_carried)
@@ -55,8 +59,8 @@ public sealed class Launch : ApplicationContext
 
     void Splash()
     {
-        var art = new KitArt(_log, _config.GameFolder);
-        var crest = KitArt.CrestOf(_config.GameFolder);
+        var art = new KitArt(_log, _config.Files);
+        var crest = KitArt.CrestOf(_config.Files);
         var ui = SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext();
         var thread = new Thread(() =>
         {
@@ -91,12 +95,35 @@ public sealed class Launch : ApplicationContext
         });
     }
 
+    void Follow()
+    {
+        try
+        {
+            Following.Adopt(_config);
+            if (Following.Choose(_config, _wanted) is not { } followed)
+                return;
+            _config.Follow(followed);
+            _log.Write($"Following {followed.Port.Name} at {followed.Folder}; the game's files are read from {_config.Files.Shown}");
+            if (_config.LastPort == followed.Port.Name)
+                return;
+            _config.LastPort = followed.Port.Name;
+            _config.Save(DataDir.Config);
+        }
+        catch (Exception e)
+        {
+            _log.Write($"The port to follow could not be worked out: {e.GetType().Name}: {e.Message}");
+        }
+    }
+
     void Start(KitArt? art, bool openJournal)
     {
         var installer = new Installer(_config, _log);
-        var trail = new SaveTrail(_log, DataDir.ProxyLog, () => installer.GameProcess(_config.GameFolder)?.Id);
-        TriforceFiles.Playing(_config.GameFolder, RunWatch.FileOf(_config.GameFolder, trail, installer.GameProcess(_config.GameFolder)?.Id));
-        var library = SaveLibrary.Open(_log, _config.GameFolder, trail);
+        var trail = new SaveTrail(_log, DataDir.ProxyLog, _config.Selected, () => installer.GameProcess(_config.GameFolder)?.Id);
+        if (installer.GameProcess(_config.GameFolder) is { } game)
+            Following.Learn(_config, game.Id);
+        if (_config.OnTriforce)
+            TriforceFiles.Playing(_config.GameFolder, RunWatch.FileOf(_config.GameFolder, trail, installer.GameProcess(_config.GameFolder)?.Id));
+        var library = SaveLibrary.Open(_log, _config.Place, trail);
         _app = new TrayApp(_config, _log, openJournal, library, trail, art);
         _app.ThreadExit += (_, _) => ExitThread();
     }

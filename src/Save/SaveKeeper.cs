@@ -35,9 +35,22 @@ public sealed class SaveKeeper : IDisposable
 
     public string? Recognised { get; private set; }
 
-    public ISavePort Selected => SelectedFor(TriforceFiles.EffectiveRoot(_config.GameFolder));
+    public ISavePort Selected => SelectedFor(TriforceFiles.EffectiveRoot(_config.Triforce));
 
-    public ISavePort SelectedFor(string root) => new TriforceSaves(_installer, _config.GameFolder, root);
+    public ISavePort SelectedFor(string root) => new TriforceSaves(_installer, _config.Triforce, root);
+
+    string Followed => _config.Selected.Name;
+
+    public bool Busy
+    {
+        get
+        {
+            if (!Monitor.TryEnter(_lock))
+                return true;
+            Monitor.Exit(_lock);
+            return false;
+        }
+    }
 
     void Follow(SaveSet set)
     {
@@ -57,11 +70,11 @@ public sealed class SaveKeeper : IDisposable
                 {
                     if (active is { HasCopy: false })
                     {
-                        _library.Refresh(active, set, recognised.At);
+                        _library.Refresh(active, set, Followed, recognised.At);
                         Tell($"Saves: the live save {set.Profile} becomes {active.Id}'s");
                         return;
                     }
-                    var added = _library.Add(set, "Port Triforce", null, recognised.At);
+                    var added = _library.Add(set, $"Port {Followed}", null, Followed, recognised.At);
                     if (added is null)
                         return;
                     _log.Write($"Saves: the live save is new to the library ({recognised.Rule}); it is kept as {added.Id}");
@@ -72,7 +85,7 @@ public sealed class SaveKeeper : IDisposable
                 Tell($"Saves: the live save is {recognised.Save.Id} ({recognised.Save.Shown(null)}), by {recognised.Rule}");
                 if (recognised.Save.Id == active?.Id)
                 {
-                    _library.Refresh(recognised.Save, set);
+                    _library.Refresh(recognised.Save, set, Followed);
                     return;
                 }
                 Begin(recognised.Save, $"recognised by {recognised.Rule}");
@@ -157,7 +170,9 @@ public sealed class SaveKeeper : IDisposable
     }
 
     public bool Plays(TriforceFile file) =>
-        TriforceFiles.SameRoot(file.Root, TriforceFiles.EffectiveRoot(_config.GameFolder));
+        TriforceFiles.SameRoot(file.Root, TriforceFiles.EffectiveRoot(_config.Triforce));
+
+    public bool Restarts(TriforceFile file) => _config.OnTriforce && Plays(file);
 
     public string? Put(LibrarySave save, TriforceFile file, Action<int, int, string?>? progress = null)
     {
@@ -169,7 +184,7 @@ public sealed class SaveKeeper : IDisposable
             progress?.Invoke(0, 0, "Looking through Triforce's files…");
             if (InAnotherFile(save, file) is { } other)
                 return $"{save.Shown(null)} is already in {other.Name}. A save sits in one file at a time.";
-            var plays = Plays(file);
+            var plays = Restarts(file);
             var (keptRefusal, _, owner) = KeepLive(port, plays, progress);
             if (keptRefusal is not null)
                 return keptRefusal;
@@ -193,11 +208,11 @@ public sealed class SaveKeeper : IDisposable
 
     public string? PlayNext(TriforceFile file)
     {
-        if (_installer.GameRunningAt(_config.GameFolder))
+        if (_installer.GameRunningAt(_config.Triforce))
             return "Close the game to choose the file it plays.";
         if (SaveSet.ProfileIn(Path.Combine(file.Root, "save")) is null)
             return $"{file.Name} holds no save yet: load one into it first.";
-        if (TriforceFiles.SetCurrent(_config.GameFolder, file.Number) is { } refused)
+        if (TriforceFiles.SetCurrent(_config.Triforce, file.Number) is { } refused)
             return refused;
         _log.Write($"Saves: Triforce plays {file.Name} ({Path.GetFileName(file.Root)}) at its next start");
         _live.Refresh();
@@ -238,7 +253,7 @@ public sealed class SaveKeeper : IDisposable
         try
         {
             var set = SaveSet.Read(folder, null);
-            return set.Problems.Count == 0 ? _library.Holder(set) : null;
+            return set.Problems.Count == 0 ? _library.Holder(set, Port.Triforce.Name) : null;
         }
         catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException)
         {
@@ -248,7 +263,7 @@ public sealed class SaveKeeper : IDisposable
 
     TriforceFile? InAnotherFile(LibrarySave save, TriforceFile target)
     {
-        foreach (var file in TriforceFiles.All(_config.GameFolder))
+        foreach (var file in TriforceFiles.All(_config.Triforce))
             if (file.Number != target.Number && HolderIn(file.Root)?.Id == save.Id)
                 return file;
         return null;
@@ -282,16 +297,16 @@ public sealed class SaveKeeper : IDisposable
         if (live.Problems.Count > 0)
             return ($"The save already there could not be read whole, so it was not replaced: {live.Problems[0]}", null, null);
         if (live.Newest is null)
-            return (null, live, _library.Holder(live));
-        var owner = _library.Holder(live) ?? (plays ? _library.Recognise(live).Save : null);
+            return (null, live, _library.Holder(live, port.Name));
+        var owner = _library.Holder(live, port.Name) ?? (plays ? _library.Recognise(live).Save : null);
         if (owner is null)
         {
-            owner = _library.Add(live, $"Port {port.Name}", null);
+            owner = _library.Add(live, $"Port {port.Name}", null, port.Name);
             if (owner is null)
                 return ("The save already there could not be kept first, so it was not replaced.", null, null);
             _log.Write($"Saves: before the put, the save in Triforce's {Path.GetFileName(port.Root)} was kept as {owner.Id}");
         }
-        else if (!_library.Refresh(owner, live))
+        else if (!_library.Refresh(owner, live, port.Name))
             return ("The save already there could not be kept first, so it was not replaced.", null, null);
         return (null, live, owner);
     }
@@ -315,7 +330,7 @@ public sealed class SaveKeeper : IDisposable
             return (null, "That folder holds no slot of the game.");
         if (_library.Same(set.Files) is { } same)
             return (same, "Already in your library.");
-        var added = _library.Add(set, origin, null);
+        var added = _library.Add(set, origin, null, null);
         if (added is null)
             return (null, "The save could not be copied into the library.");
         _log.Write($"Saves: {found} was imported as {added.Id}");

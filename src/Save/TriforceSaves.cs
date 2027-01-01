@@ -19,7 +19,7 @@ public sealed class TriforceSaves : ISavePort
 
     public string Root { get; }
 
-    public bool CanTake => true;
+    public bool CanTake => Port.Triforce.Matches(Folder);
 
     string Lock => Path.Combine(Root, "save.lock");
 
@@ -51,6 +51,22 @@ public sealed class TriforceSaves : ISavePort
         }
     }
 
+    public static IReadOnlyList<SaveSlot> Unlisted(SaveSet set) => set.Slots.Where(s => s.Index >= SaveSet.Shown).ToList();
+
+    public static string? UnlistedLine(SaveSet set, Func<string, string?> placeName)
+    {
+        var beyond = Unlisted(set);
+        if (beyond.Count == 0)
+            return null;
+        string Told(SaveSlot slot) => $"slot {slot.Index}{(slot.Caption.Place is { } place ? $" ({placeName(place) ?? place}{(slot.Saved is { } at ? $", {When.Short(at)}" : "")})" : "")}";
+        var newest = beyond.FirstOrDefault(s => ReferenceEquals(s, set.Newest));
+        var others = beyond.Where(s => !ReferenceEquals(s, newest)).Select(Told).ToList();
+        var list = others.Count < 2 ? string.Concat(others) : $"{string.Join(", ", others.SkipLast(1))} and {others[^1]}";
+        return "Triforce's Load list shows six slots. "
+            + (newest is null ? $"It won't show {list}." : $"It won't show this save's newest, {Told(newest)}{(others.Count == 0 ? "" : $", nor {list}")}.")
+            + " The whole save goes in all the same.";
+    }
+
     static string? Unfinished(string tx) =>
         !Directory.Exists(tx)
             ? null
@@ -68,24 +84,8 @@ public sealed class TriforceSaves : ISavePort
         var tx = Path.Combine(Root, "save-tx", profile);
         if (Unfinished(tx) is { } left)
             return $"Triforce left a save it had not finished writing in this file ({left}). Start the game in this file once, then try again.";
-        Directory.CreateDirectory(Root);
-        FileStream? held = null;
-        var started = DateTime.UtcNow;
-        while (held is null)
-        {
-            try
-            {
-                held = new FileStream(Lock, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
-            }
-            catch (IOException) when (DateTime.UtcNow - started < LockWait)
-            {
-                Thread.Sleep(100);
-            }
-            catch (IOException)
-            {
-                return "The game, or another program, holds the save: close it and try again.";
-            }
-        }
+        if (Hold() is not { } held)
+            return "The game, or another program, holds the save: close it and try again.";
         var target = Path.Combine(Root, "save", profile);
         var staged = Path.Combine(tx, "place-new");
         var old = Path.Combine(tx, "place-old");
@@ -133,7 +133,7 @@ public sealed class TriforceSaves : ISavePort
                 if (Directory.Exists(target))
                 {
                     progress?.Invoke(0, 0, "Keeping the save it replaces…");
-                    Backup(target, profile);
+                    Backup(target, profile, "import");
                     Move(target, old);
                     moved = true;
                 }
@@ -171,14 +171,101 @@ public sealed class TriforceSaves : ISavePort
         }
     }
 
-    void Backup(string target, string profile)
+    public (int Switched, string? Problem) ZeldaNotesOff()
+    {
+        var on = OptionSaves().Where(ZeldaNotesOn).ToList();
+        if (on.Count == 0)
+            return (0, null);
+        if (_installer.GameRunningAt(Folder))
+            return (0, "the game is running");
+        if (Hold() is not { } held)
+            return (0, "the game, or another program, holds the save");
+        using (held)
+        {
+            if (_installer.GameRunningAt(Folder))
+                return (0, "the game is running");
+            var switched = 0;
+            try
+            {
+                foreach (var profile in Profiles(Path.Combine(Root, "save")))
+                {
+                    var target = Path.Combine(Root, "save", profile);
+                    if (on.Any(p => string.Equals(Path.GetDirectoryName(p), target, StringComparison.OrdinalIgnoreCase)))
+                        Backup(target, profile, "zeldanotes-off");
+                }
+                foreach (var path in on)
+                {
+                    if (ZeldaNotesSwitch.Off(path))
+                        switched++;
+                }
+                return (switched, null);
+            }
+            catch (Exception e)
+            {
+                return (switched, e.Message);
+            }
+        }
+    }
+
+    public IEnumerable<string> OptionSaves()
+    {
+        foreach (var profile in Profiles(Path.Combine(Root, "save")))
+        {
+            var path = Path.Combine(Root, "save", profile, "option.sav");
+            if (File.Exists(path))
+                yield return path;
+        }
+        foreach (var profile in Profiles(Path.Combine(Root, "save-tx")))
+            foreach (var path in Directory.EnumerateFiles(Path.Combine(Root, "save-tx", profile), "option.sav", SearchOption.AllDirectories))
+                yield return path;
+    }
+
+    static bool ZeldaNotesOn(string path)
+    {
+        try
+        {
+            return ZeldaNotesSwitch.On(path);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            return false;
+        }
+    }
+
+    static IEnumerable<string> Profiles(string folder) =>
+        Directory.Exists(folder)
+            ? Directory.EnumerateDirectories(folder).Select(Path.GetFileName).OfType<string>().Where(SaveSet.IsProfileName).ToList()
+            : Enumerable.Empty<string>();
+
+    FileStream? Hold()
+    {
+        Directory.CreateDirectory(Root);
+        var started = DateTime.UtcNow;
+        while (true)
+        {
+            try
+            {
+                return new FileStream(Lock, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            }
+            catch (IOException) when (DateTime.UtcNow - started < LockWait)
+            {
+                Thread.Sleep(100);
+            }
+            catch (IOException)
+            {
+                return null;
+            }
+        }
+    }
+
+    void Backup(string target, string profile, string kind)
     {
         var folder = Path.Combine(Root, "save-backup", profile);
-        var stamp = $"import-{DateTime.UtcNow:yyyyMMdd-HHmmss}";
+        var stamp = $"{kind}-{DateTime.UtcNow:yyyyMMdd-HHmmss}";
         var kept = Path.Combine(folder, stamp);
         for (var n = 2; Directory.Exists(kept); n++)
             kept = Path.Combine(folder, $"{stamp}-{n}");
-        var staged = Path.Combine(folder, "import-new");
+        var staged = Path.Combine(folder, $"{kind}-new");
         TryDelete(staged);
         foreach (var file in Directory.EnumerateFiles(target, "*", SearchOption.AllDirectories))
         {

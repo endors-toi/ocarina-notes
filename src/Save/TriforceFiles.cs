@@ -5,7 +5,9 @@ public static class TriforceFiles
     public const int Count = 3;
     public const string CardName = "triforce_card.txt";
 
-    static string FilesName(string folder) => Path.Combine(folder, "triforce_files.txt");
+    public const string ListName = "triforce_files.txt";
+
+    static string FilesName(string folder) => Path.Combine(folder, ListName);
 
     public static string RootOf(string folder, int number) =>
         number <= 1 ? Path.Combine(folder, "user") : Path.Combine(folder, $"user-{number}");
@@ -32,7 +34,7 @@ public static class TriforceFiles
         {
             foreach (var line in File.ReadLines(card))
                 if (line.IndexOf('=') is var cut and > 0 && line[..cut].Trim() == "slot"
-                    && int.TryParse(line[(cut + 1)..].Trim(), out var slot) && slot >= 0 && slot < SaveSet.SlotCount)
+                    && int.TryParse(line[(cut + 1)..].Trim(), out var slot) && slot >= 0 && slot < SaveSet.Shown)
                     return SaveSet.SlotName(slot);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
@@ -98,13 +100,6 @@ public static class TriforceFiles
 
     public static string EffectiveRoot(string folder) =>
         string.IsNullOrEmpty(folder) ? "" : RootOf(folder, PlayedFile(folder));
-
-    public static string? TemporarySave(string folder)
-    {
-        var root = EffectiveRoot(folder);
-        var temporary = root.Length == 0 ? "" : Path.Combine(root, "temp");
-        return Directory.Exists(temporary) ? Directory.EnumerateFiles(temporary, "TemporaryGame.sav", SearchOption.AllDirectories).FirstOrDefault() : null;
-    }
 
     public static IReadOnlyList<TriforceFile> All(string folder)
     {

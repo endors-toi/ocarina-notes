@@ -59,9 +59,14 @@ public sealed partial class DocumentStore
 
     public event Action<IReadOnlyList<StoredDocument>>? Changed;
 
-    public DocumentStore(Logger log)
+    readonly string? _folder;
+
+    string Root => _folder ?? DataDir.Documents;
+
+    public DocumentStore(Logger log, string? folder = null)
     {
         _log = log;
+        _folder = folder;
         Load();
     }
 
@@ -136,8 +141,8 @@ public sealed partial class DocumentStore
         return segments.Length > 0 && segments.All(s => SegmentPattern().IsMatch(s) && s != "." && s != "..");
     }
 
-    static string FileFor(string name) =>
-        Path.Combine(new[] { DataDir.Documents }.Concat(name.Split('/')).ToArray()) + ".json";
+    string FileFor(string name) =>
+        Path.Combine(new[] { Root }.Concat(name.Split('/')).ToArray()) + ".json";
 
     void Write(StoredDocument document)
     {
@@ -168,9 +173,9 @@ public sealed partial class DocumentStore
     {
         try
         {
-            if (!Directory.Exists(DataDir.Documents))
+            if (!Directory.Exists(Root))
                 return;
-            foreach (var path in Directory.EnumerateFiles(DataDir.Documents, "*.json", SearchOption.AllDirectories))
+            foreach (var path in Directory.EnumerateFiles(Root, "*.json", SearchOption.AllDirectories))
             {
                 try
                 {
@@ -178,7 +183,7 @@ public sealed partial class DocumentStore
                     var document = Parser.Parse<Document>(record["document"]!.ToJsonString());
                     if (!IsStorable(document.Name) || !string.Equals(FileFor(document.Name), path, StringComparison.OrdinalIgnoreCase))
                     {
-                        _log.Write($"Documents: {Path.GetRelativePath(DataDir.Documents, path)} does not hold the document its path names");
+                        _log.Write($"Documents: {Path.GetRelativePath(Root, path)} does not hold the document its path names");
                         continue;
                     }
                     var attachment = record["attachment"]?.AsObject();
@@ -190,7 +195,7 @@ public sealed partial class DocumentStore
                 }
                 catch (Exception e)
                 {
-                    _log.Write($"Documents: could not read {Path.GetRelativePath(DataDir.Documents, path)}: {e.Message}");
+                    _log.Write($"Documents: could not read {Path.GetRelativePath(Root, path)}: {e.Message}");
                 }
             }
         }

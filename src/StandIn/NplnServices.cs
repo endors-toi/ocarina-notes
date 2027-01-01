@@ -109,7 +109,7 @@ public sealed class NplnServices
     public void Register(Dispatch dispatch, HttpDispatch http)
     {
         dispatch.Unary<IssueUploadUriRequest, IssueUploadUriResponse>(Ugcstore + "IssueUploadUri", IssueUploadUri);
-        http.Prefix(UploadPath, _uploads.Handle);
+        http.Prefix(UploadPath, call => _uploads.Handle(call));
         dispatch.Stream<RecvMessageRequest, RecvMessageResponse>(Messaging + "RecvMessage", RecvMessageAsync);
         dispatch.Unary<SendMessageRequest, SendMessageResponse>(Messaging + "SendMessage", SendMessage);
         dispatch.Unary<SendAckRequest, SendAckResponse>(Messaging + "SendAck", SendAck);
@@ -125,7 +125,7 @@ public sealed class NplnServices
     {
         _auth.Authorize(call);
         if (!LeaderboardOn())
-            throw new Refusal($"Global Play Data is off, so the game's score is refused: {Describe(request)}");
+            throw new Refusal($"Global Play Data is off for this game, so the game's score is refused: {Describe(request)}");
         if (request.Field1 is not { } score)
             throw new Refusal($"no score: {Describe(request)}");
         _log.Write($"Stand-in: the game registers a score, {score.Field3} on {(score.Field1.Length > 0 ? score.Field1 : "an unnamed board")}");

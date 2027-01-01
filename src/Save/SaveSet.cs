@@ -7,7 +7,8 @@ public sealed partial class SaveSet
 {
     public const string OptionFile = "option.sav";
     public const string AccountFile = "account.sav";
-    public const int SlotCount = 6;
+    public const int Shown = 6;
+    public const int SlotLimit = 100;
 
     SaveSet(string folder, IReadOnlyList<SaveSlot> slots, SaveFile? option, SaveFile? account, IReadOnlyDictionary<string, string> files, IReadOnlyList<string> problems)
     {
@@ -40,20 +41,34 @@ public sealed partial class SaveSet
 
     public static string SlotName(int index) => $"slot_{index:00}";
 
-    public static IEnumerable<string> Names()
+    public static IReadOnlyList<string> SlotFolders(string folder) =>
+        Directory.Exists(folder)
+            ? Directory.EnumerateDirectories(folder, "slot_*").Where(d => SlotFolder().IsMatch(Path.GetFileName(d))).Order(StringComparer.Ordinal).ToList()
+            : Array.Empty<string>();
+
+    public static DateTime? NewestIn(string saveRoot)
     {
-        for (var i = 0; i < SlotCount; i++)
-        {
-            yield return Path.Combine(SlotName(i), SaveSlot.ProgressFile);
-            yield return Path.Combine(SlotName(i), SaveSlot.CaptionFile);
-        }
-        yield return OptionFile;
-        yield return AccountFile;
+        if (!Directory.Exists(saveRoot))
+            return null;
+        DateTime? newest = null;
+        foreach (var profile in Directory.EnumerateDirectories(saveRoot).Where(p => IsProfileName(Path.GetFileName(p))))
+            foreach (var slot in SlotFolders(profile))
+            {
+                try
+                {
+                    if (File.Exists(Path.Combine(slot, SaveSlot.ProgressFile)) && SaveSlot.SavedIn(slot) is { } saved && (newest is null || saved > newest))
+                        newest = saved;
+                }
+                catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException)
+                {
+                }
+            }
+        return newest;
     }
 
     public static bool IsSave(string folder) =>
         File.Exists(Path.Combine(folder, AccountFile)) || File.Exists(Path.Combine(folder, OptionFile))
-        || File.Exists(Path.Combine(folder, SlotName(0), SaveSlot.ProgressFile));
+        || SlotFolders(folder).Any(s => File.Exists(Path.Combine(s, SaveSlot.ProgressFile)));
 
     public static bool IsProfileName(string name) => ProfileName().IsMatch(name);
 
@@ -62,22 +77,22 @@ public sealed partial class SaveSet
         var slots = new List<SaveSlot>();
         var problems = new List<string>();
         var files = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        for (var i = 0; i < SlotCount; i++)
+        foreach (var slot in SlotFolders(folder))
         {
-            var slot = Path.Combine(folder, SlotName(i));
+            var name = Path.GetFileName(slot);
             if (!File.Exists(Path.Combine(slot, SaveSlot.ProgressFile)))
                 continue;
             try
             {
                 var read = SaveSlot.Read(slot, table);
                 slots.Add(read);
-                files[Path.Combine(SlotName(i), SaveSlot.ProgressFile)] = read.Hash;
+                files[Path.Combine(name, SaveSlot.ProgressFile)] = read.Hash;
                 if (read.CaptionData is { } caption)
-                    files[Path.Combine(SlotName(i), SaveSlot.CaptionFile)] = caption.Sha256();
+                    files[Path.Combine(name, SaveSlot.CaptionFile)] = caption.Sha256();
             }
             catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException)
             {
-                problems.Add($"{SlotName(i)}: {e.Message}");
+                problems.Add($"{name}: {e.Message}");
             }
         }
         var option = Optional(folder, OptionFile, table, files, problems);
@@ -125,4 +140,7 @@ public sealed partial class SaveSet
 
     [GeneratedRegex("^[0-9a-fA-F]{32}$")]
     private static partial Regex ProfileName();
+
+    [GeneratedRegex("^slot_[0-9]{2}$", RegexOptions.CultureInvariant)]
+    private static partial Regex SlotFolder();
 }

@@ -20,16 +20,13 @@ public sealed class SettingsView : JournalPageView
     KitCheckBox _popOutOnTop;
     KitCheckBox _noSpoilers;
     (KitCheckBox Box, Func<bool> Own, Action<bool> Set)[] _spoilers;
-    readonly GameSetting _gameSetting;
-    readonly MapSync _map;
-    KitPathField _folder;
+    PortRows[] _ports;
     KitPathField _studioFolder;
+    KitPathField _gameFiles;
     KitButton _browse;
-    KitButton _install;
-    KitButton _uninstall;
+    KitButton _add;
+    Label _filesLine;
     Label _result;
-    Label _support;
-    Label _supportNote;
     Label _tabLine;
     Label _autostartLine;
     KitPathField _dataFolder;
@@ -79,6 +76,7 @@ public sealed class SettingsView : JournalPageView
     public event Action? MapDefaultsChanged;
     public event Action? SampleRequested;
     public event Action? UninstallRequested;
+    public event Action? FollowedMoved;
     public event Action? ShortcutsChanged;
     public event Action? CheckUpdatesNow;
     public event Action? UpdateRequested;
@@ -96,8 +94,6 @@ public sealed class SettingsView : JournalPageView
         _installer = installer;
         _compositions = compositions;
         _world = world;
-        _gameSetting = standin.Setting;
-        _map = standin.Map;
 
         _left = new[] { GameCard(), PhotosCard(), RupeesCard(), WorldCard(), DiagnosticsCard(openLog, openProxyLog, openCaptures, captured) };
         _right = new[] { GeneralCard(), UpdatesCard(), NotificationsCard(), SpoilersCard(), MapCard(), OcarinaCard() };
@@ -145,27 +141,19 @@ public sealed class SettingsView : JournalPageView
         });
     }
 
-    [MemberNotNull(nameof(_folder), nameof(_browse), nameof(_install), nameof(_uninstall), nameof(_result), nameof(_support), nameof(_supportNote), nameof(_tabLine))]
+    [MemberNotNull(nameof(_ports), nameof(_gameFiles), nameof(_browse), nameof(_add), nameof(_filesLine), nameof(_result), nameof(_tabLine))]
     Section GameCard()
     {
-        _folder = new KitPathField(_config.GameFolder);
-        _browse = new KitButton { Text = "Browse…", AutoSize = true };
-        _browse.Click += (_, _) => Browse();
-        var folderRow = Installation.Installed ? new PathRow(_folder) { Margin = P(3, 3, 3, 3) } : new PathRow(_folder, _browse) { Margin = P(3, 3, 3, 3) };
-
-        _install = new KitButton { Text = "Install", AutoSize = true, Margin = P(3, 3, 6, 3) };
-        _install.Click += async (_, _) => await Run(() => _installer.Install(_config.GameFolder));
-        _uninstall = new KitButton { Text = "Uninstall", AutoSize = true, Margin = P(0, 3, 3, 3) };
-        _uninstall.Click += async (_, _) =>
-        {
-            if (Installation.Installed)
-                UninstallRequested?.Invoke();
-            else if (ConfirmUninstall())
-                await Run(_installer.Uninstall);
-        };
+        _ports = Port.All.OrderByDescending(p => p == _config.Selected).Select(PortBlock).ToArray();
+        _add = new KitButton { Text = "Add…", AutoSize = true, Margin = P(3, 3, 6, 3) };
+        _add.Click += (_, _) => AddPort();
+        var remove = new KitButton { Text = "Uninstall Ocarina Notes", AutoSize = true, Margin = P(0, 3, 3, 3), Visible = Installation.Installed && Installation.GameFolder is null };
+        remove.Click += (_, _) => UninstallRequested?.Invoke();
         _result = Wrapped("", Kit.Faint, P(3, 3, 3, 0));
-        _support = Wrapped("", Kit.Faint, P(3, 6, 3, 0));
-        _supportNote = Wrapped("", Kit.Gold, P(3, 6, 3, 0));
+        _gameFiles = new KitPathField("");
+        _browse = new KitButton { Text = "Browse…", AutoSize = true };
+        _browse.Click += (_, _) => BrowseFiles();
+        _filesLine = Wrapped("", Kit.Faint, P(3, 3, 3, 0));
 
         var tabChoices = new[] { TabScreen.None, TabScreen.Gossip, TabScreen.Cards, TabScreen.Quiz, TabScreen.Map }.Select(s => ((int)s, TabScreenName(s))).ToArray();
         var tabCombo = Choice(tabChoices, (int)_config.TabScreen, n => TabScreenName((TabScreen)n));
@@ -184,24 +172,165 @@ public sealed class SettingsView : JournalPageView
                 return;
             _installer.TabWanted();
             InstallChanged?.Invoke();
-            ShowSupport();
+            UpdateButtons();
         };
         var pauseTab = Flow(P(0, 6, 0, 0), Words("Ocarina Notes tab in the pause menu", P(3, 0, 8, 0)), tabCombo);
         var pauseTabCaption = Wrapped("What the Ocarina Notes tab in the game's − menu shows. It changes the next time the page opens.", Kit.Faint, P(3, 3, 3, 0));
         _tabLine = Wrapped("", Kit.Gold, P(3, 3, 3, 0));
         foreach (var row in new Control[] { pauseTab, pauseTabCaption, _tabLine })
             Hide(row, !Features.PauseTab);
-        return Card("Game",
-            Words("Triforce folder", P(3, 0, 3, 0)),
-            folderRow,
-            Flow(P(0, 3, 0, 0), _install, _uninstall),
-            _result,
-            _support,
-            _supportNote,
-            pauseTab,
-            pauseTabCaption,
-            _tabLine);
+        var rows = _ports.SelectMany(p => p.Rows).ToList();
+        rows.AddRange(new Control[] { Flow(P(0, 9, 0, 0), _add, remove), _result, pauseTab, pauseTabCaption, _tabLine, Words("Game files", P(3, 9, 3, 0)), new PathRow(_gameFiles, _browse) { Margin = P(3, 3, 3, 3) }, _filesLine });
+        return Card("Your game", rows.ToArray());
     }
+
+    sealed record PortRows(Port Port, Label Heading, KitPathField Folder, KitButton Install, KitButton Uninstall, Label Support, Label Note, Control[] Rows);
+
+    PortRows PortBlock(Port port)
+    {
+        var heading = Wrapped(port.Name, Kit.Text, P(3, port == _config.Selected ? 0 : 12, 3, 0));
+        heading.Font = Kit.Bold(Kit.BodySize, this);
+        Kit.Follow(heading, () => heading.Font = Kit.Bold(Kit.BodySize, this));
+        var folder = new KitPathField(_config.FolderOf(port));
+        var install = new KitButton { Text = "Install", AutoSize = true, Margin = P(3, 3, 6, 3) };
+        install.Click += async (_, _) => await Run(() => _installer.Install(_config.FolderOf(port)));
+        var uninstall = new KitButton { Text = "Uninstall", AutoSize = true, Margin = P(0, 3, 3, 3) };
+        uninstall.Click += async (_, _) =>
+        {
+            if (IsHome(port))
+                UninstallRequested?.Invoke();
+            else
+                await Run(() => _installer.Uninstall(_config.FolderOf(port)));
+        };
+        var support = Wrapped("", Kit.Faint, P(3, 3, 3, 0));
+        var note = Wrapped("", Kit.Gold, P(3, 3, 3, 0));
+        return new PortRows(port, heading, folder, install, uninstall, support, note,
+            new Control[] { heading, new PathRow(folder) { Margin = P(3, 3, 3, 3) }, Flow(P(0, 3, 0, 0), install, uninstall), support, note });
+    }
+
+    static bool IsHome(Port port) => port == Port.Triforce && Installation.GameFolder is not null;
+
+    void AddPort()
+    {
+        using var dialog = new FolderBrowserDialog
+        {
+            Description = "Choose your game's folder. For Longshot or Project ReLink, choose the folder that contains versions.",
+            UseDescriptionForTitle = true
+        };
+        if (dialog.ShowDialog(FindForm()) != DialogResult.OK)
+            return;
+        var (port, folder) = Port.In(dialog.SelectedPath);
+        if (port is null || folder is null)
+        {
+            ShowResult(new Outcome(false, Port.NotFound));
+            return;
+        }
+        if (IsHome(port))
+        {
+            ShowResult(new Outcome(false, "Ocarina Notes is installed in a Triforce already, and serves that one."));
+            return;
+        }
+        var known = _config.FolderOf(port);
+        if (TriforceFiles.SameRoot(known, folder))
+        {
+            ShowResult(new Outcome(true, $"{port.Name} is already here."));
+            return;
+        }
+        if (known.Length > 0 && _installer.Installed(known) is not null)
+        {
+            ShowResult(new Outcome(false, $"Uninstall the bridge from the {port.Name} in {known} first."));
+            return;
+        }
+        _config.SetFolder(port, folder);
+        ShowResult(null);
+        SettingsChanged?.Invoke();
+        UpdateButtons();
+        if (port == _config.Selected)
+            FollowedMoved?.Invoke();
+    }
+
+    void BrowseFiles()
+    {
+        var kind = KitPrompt.Choose(FindForm(), "Choose the game's files", "Ocarina Notes reads the game's names, maps, art and sounds from them, and changes nothing in them.", "Cancel", "A .nup file", "A romfs folder");
+        if (kind < 0)
+            return;
+        string chosen;
+        if (kind == 0)
+        {
+            using var file = new OpenFileDialog { Title = "Choose your .nup of the game, with its update", Filter = "The game's package (*.nup)|*.nup|All files|*.*" };
+            if (file.ShowDialog(FindForm()) != DialogResult.OK)
+                return;
+            chosen = file.FileName;
+        }
+        else
+        {
+            using var folder = new FolderBrowserDialog { Description = "Choose the game's romfs folder", UseDescriptionForTitle = true };
+            if (folder.ShowDialog(FindForm()) != DialogResult.OK)
+                return;
+            chosen = folder.SelectedPath;
+        }
+        if (GameSource.Chosen(chosen).Problem is { } problem)
+        {
+            _filesLine.Text = problem;
+            _filesLine.ForeColor = Kit.Gold;
+            return;
+        }
+        _config.GameFiles = chosen;
+        SettingsChanged?.Invoke();
+        UpdateButtons();
+    }
+
+    void ShowPorts()
+    {
+        foreach (var rows in _ports)
+        {
+            var folder = _config.FolderOf(rows.Port);
+            foreach (var row in rows.Rows)
+                Hide(row, folder.Length == 0);
+            if (folder.Length == 0)
+                continue;
+            if (rows.Folder.Text != folder)
+                rows.Folder.Text = folder;
+            var there = rows.Port.Matches(folder);
+            var bridge = _installer.BridgeIn(folder);
+            var installed = bridge != Installer.NotInstalledStatus;
+            var support = PortSupport.Read(rows.Port, folder);
+            rows.Heading.Text = support.Heading;
+            rows.Install.Text = installed ? "Reinstall" : "Install";
+            rows.Install.Enabled = !_busy && there;
+            rows.Uninstall.Enabled = !_busy && (installed || IsHome(rows.Port));
+            var lines = new List<string> { there ? $"Bridge: {BridgeWords(bridge)}" : $"{rows.Port.Name} isn't in this folder any more." };
+            if (installed && there)
+                lines.AddRange(PortSupport.For(rows.Port).Select(f => $"{f.Title}: {(f.Group == ProxyGroups.Tab && !_config.PauseTab && support.Of(f.Group) != Support.Unavailable ? "available, off in Settings" : support.Words(support.Of(f.Group)))}"));
+            Say(rows.Support, string.Join("\n", lines));
+            Say(rows.Note, support.Note ?? "");
+            if (rows.Port == Port.Triforce)
+                Say(_tabLine, support.Of(ProxyGroups.Tab) == Support.Unavailable ? "The pause tab isn't available on this Triforce version." : "");
+        }
+        _add.Enabled = !_busy;
+        Say(_gameFiles, _config.Files.Present ? _config.Files.Shown : "Not found");
+        _browse.Enabled = !_busy && _config.FilesFrom is null;
+        var problem = _config.FilesProblem;
+        _filesLine.ForeColor = _config.Files.Present ? Kit.Faint : Kit.Gold;
+        Say(_filesLine, _config.Files.Present
+            ? _config.FilesFrom is { } from ? $"Names, maps, art and sounds are read from {from}'s own copy of the game." : "Names, maps, art and sounds are read from the copy you chose."
+            : $"{(problem is null ? "" : problem + " ")}Without the game's files, Ocarina Notes works from your saves alone and is drawn plain. Choose your .nup or a romfs folder.");
+    }
+
+    static void Say(Control control, string text)
+    {
+        if (control.Text != text)
+            control.Text = text;
+    }
+
+    static string BridgeWords(string status) => status switch
+    {
+        Installer.NotInstalledStatus => "not installed",
+        Installer.ProxyMissingStatus => "missing, reinstall it",
+        Installer.ProxyStaleStatus => "out of date, reinstall it",
+        Installer.OtherGameStatus => "installed, for a game version Ocarina Notes doesn't know",
+        _ => "installed"
+    };
 
     [MemberNotNull(nameof(_studioFolder))]
     Section PhotosCard()
@@ -764,7 +893,7 @@ public sealed class SettingsView : JournalPageView
     public override void Entering()
     {
         Tick();
-        ShowSupport();
+        UpdateButtons();
         ShowWorld(_world.Status());
         Rest();
     }
@@ -831,20 +960,6 @@ public sealed class SettingsView : JournalPageView
 
     public const string StartMenuSwitch = "Add Ocarina Notes to the Start menu";
     public const string DesktopSwitch = "Add a Desktop shortcut";
-
-    bool ConfirmUninstall() => ConfirmZeldaNotesOff(FindForm(), _map, _gameSetting);
-
-    public static bool ConfirmZeldaNotesOff(IWin32Window? owner, MapSync map, GameSetting setting)
-    {
-        var state = setting.Now(map.Game.Save?.Option);
-        if (state == SettingState.Off)
-            return true;
-        const string howTo = "To switch it off, start the game, open Options, set ZELDA NOTES to \"ZELDA NOTES disabled\", then close the game and uninstall.";
-        var text = state == SettingState.On
-            ? $"ZELDA NOTES is on in the game. Without Ocarina Notes, Triforce can't start while it is on. {howTo}"
-            : $"Ocarina Notes hasn't heard whether ZELDA NOTES is on in the game. If you turned it on, Triforce can't start without Ocarina Notes while it is on. {howTo}";
-        return KitDialog.Show(owner, "Switch ZELDA NOTES off before uninstalling", text);
-    }
 
     public void ShowStandin(Standin standin)
     {
@@ -962,29 +1077,6 @@ public sealed class SettingsView : JournalPageView
         return combo;
     }
 
-    void Browse()
-    {
-        var port = _config.Selected;
-        using var dialog = new FolderBrowserDialog
-        {
-            Description = $"Choose the {port.Name} folder (the one that contains {port.Relative(port.ExeName)})",
-            UseDescriptionForTitle = true,
-            InitialDirectory = _config.GameFolder
-        };
-        if (dialog.ShowDialog(FindForm()) != DialogResult.OK)
-            return;
-        if (!port.Matches(dialog.SelectedPath))
-        {
-            ShowResult(new Outcome(false, $"That folder isn't a {port.Name} install: {port.Relative(port.ExeName)} and {port.Relative(port.RendererName)} weren't found."));
-            return;
-        }
-        _config.GameFolder = dialog.SelectedPath;
-        _folder.Text = dialog.SelectedPath;
-        ShowResult(null);
-        SettingsChanged?.Invoke();
-        UpdateButtons();
-    }
-
     void BrowseStudio()
     {
         using var dialog = new FolderBrowserDialog
@@ -1081,38 +1173,7 @@ public sealed class SettingsView : JournalPageView
 
     const string HiddenRow = "hidden";
 
-    void ShowSupport()
-    {
-        var support = PortSupport.Read(_config);
-        var lines = new List<string> { support.Heading };
-        Manifest? installed;
-        try
-        {
-            installed = _installer.Installed();
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or InvalidOperationException)
-        {
-            installed = null;
-        }
-        string Line(string group) => group == ProxyGroups.Tab && !_config.PauseTab && support.Of(group) != Support.Unavailable
-            ? "available, off in Settings"
-            : support.Words(support.Of(group));
-        if (installed is null)
-            lines.Add("Install the bridge to use these.");
-        else
-            lines.AddRange(PortSupport.Features.Where(f => Features.PauseTab || f.Group != ProxyGroups.Tab).Select(f => $"{f.Title}: {Line(f.Group)}"));
-        var text = string.Join("\n", lines);
-        if (_support.Text != text)
-            _support.Text = text;
-        var note = support.Note ?? "";
-        if (_supportNote.Text != note)
-            _supportNote.Text = note;
-        var tab = support.Of(ProxyGroups.Tab) == Support.Unavailable ? "The pause tab isn't available on this Triforce version." : "";
-        if (_tabLine.Text != tab)
-            _tabLine.Text = tab;
-    }
-
-    bool AnyGameRunning() => _installer.GameRunningAt(_config.GameFolder);
+    bool AnyGameRunning() => _installer.AnyGameRunning();
 
     static void Hide(Control row, bool hidden)
     {
@@ -1162,20 +1223,16 @@ public sealed class SettingsView : JournalPageView
 
     void UpdateButtons()
     {
-        ShowSupport();
-        ShowData();
-        Manifest? installed = null;
         try
         {
-            installed = _installer.Installed();
+            ShowPorts();
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or InvalidOperationException)
         {
+            _log.Write($"Settings: the ports could not be shown: {e.Message}");
         }
-        _browse.Enabled = !_busy && installed is null;
-        _install.Enabled = !_busy && _config.Selected.Matches(_config.GameFolder);
-        _install.Text = installed is null ? "Install" : "Reinstall";
-        _uninstall.Enabled = !_busy && (installed is not null || Installation.Installed);
+        ShowData();
+        Later();
     }
 
     public void StatusChanged()

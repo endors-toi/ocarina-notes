@@ -15,6 +15,7 @@ public sealed class SaveTotals : IDisposable
     readonly LiveSave _live;
     readonly string _path;
     readonly object _lock = new();
+    readonly Func<DateTime, bool>? _behind;
     readonly HashSet<string> _findings = new(StringComparer.Ordinal);
     TotalsReading? _current;
     List<TotalsReading>? _logged;
@@ -25,9 +26,10 @@ public sealed class SaveTotals : IDisposable
 
     public Func<uint?>? PlayId { get; }
 
-    public SaveTotals(Logger log, LiveSave live, string? path = null, Func<uint?>? playId = null)
+    public SaveTotals(Logger log, LiveSave live, string? path = null, Func<uint?>? playId = null, Func<DateTime, bool>? behind = null)
     {
         PlayId = playId;
+        _behind = behind;
         _log = log;
         _live = live;
         _path = path ?? DataDir.Totals;
@@ -65,7 +67,7 @@ public sealed class SaveTotals : IDisposable
                 changed = _current is null || _current.Saved != reading.Saved || _current.Slot != reading.Slot;
                 _current = reading;
                 var logged = Loaded();
-                if (logged.Count == 0 || logged[^1].Saved != reading.Saved)
+                if (_behind?.Invoke(reading.Saved) != true && (logged.Count == 0 || logged[^1].Saved != reading.Saved))
                 {
                     if (set.Slot(reading.Slot) is { } slot && ParentOf?.Invoke(slot, reading.Values) is { } parent)
                         reading = reading with { Parent = parent with { Parent = null } };

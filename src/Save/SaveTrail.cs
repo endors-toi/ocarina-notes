@@ -16,7 +16,7 @@ public sealed record SaveTouch(DateTime Time, int Process, string Slot, bool Wri
     public bool Wrote(SaveSlot slot) => Write && Slot == slot.Name && slot.Saved is { } saved && (Time - saved).Duration() <= Writing;
 }
 
-public sealed record ProxyRun(int Process, DateTime Loaded, bool Hears, string? RunId, IReadOnlyList<SaveTouch> Touches);
+public sealed record ProxyRun(Port Port, int Process, DateTime Loaded, bool Hears, string? RunId, IReadOnlyList<SaveTouch> Touches);
 
 public sealed class SaveTrail : IDisposable
 {
@@ -26,6 +26,7 @@ public sealed class SaveTrail : IDisposable
     const string Watch = "loaded, crash watch of ";
     const string Heard = "group saves: installed";
     const string Touch = "save: ";
+    const string GroupsOf = "groups of ";
     const string Written = " written";
     const string Read = " read";
     static readonly TimeSpan Every = TimeSpan.FromSeconds(1);
@@ -36,11 +37,13 @@ public sealed class SaveTrail : IDisposable
         public DateTime Loaded { get; } = loaded;
         public bool Hears { get; set; }
         public string? RunId { get; set; }
+        public Port? Port { get; set; }
         public List<SaveTouch> Touches { get; } = new();
     }
 
     readonly Logger _log;
     readonly string _path;
+    readonly Port _port;
     readonly Func<int?> _playing;
     readonly object _lock = new();
     readonly List<Run> _runs = new();
@@ -50,8 +53,9 @@ public sealed class SaveTrail : IDisposable
     long _at = -1;
     bool _failed;
 
-    public SaveTrail(Logger log, string path, Func<int?> playing)
+    public SaveTrail(Logger log, string path, Port port, Func<int?> playing)
     {
+        _port = port;
         _log = log;
         _path = path;
         _playing = playing;
@@ -66,8 +70,12 @@ public sealed class SaveTrail : IDisposable
     {
         Refresh();
         lock (_lock)
-            return _runs.Select(r => new ProxyRun(r.Process, r.Loaded, r.Hears, r.RunId, r.Touches.ToArray())).ToArray();
+            return _runs.Where(Followed).Select(Seen).ToArray();
     }
+
+    bool Followed(Run run) => run.Port == _port || run.Port is null && _port == Port.Triforce;
+
+    ProxyRun Seen(Run run) => new(run.Port ?? _port, run.Process, run.Loaded, run.Hears, run.RunId, run.Touches.ToArray());
 
     static bool Counts(SaveTouch touch) => touch.IsLoad || touch.Slot != SaveTouch.Temporary;
 
@@ -106,7 +114,7 @@ public sealed class SaveTrail : IDisposable
             return _runs.LastOrDefault(r => r.Process == playing)?.Touches.Any(t => t.Time >= since && t.Wrote(slot)) == true;
     }
 
-    public SaveTouch? Last(int file, Func<string, int?> fileOf, DateTime? placed)
+    public SaveTouch? Last(Func<ProxyRun, bool> tied, DateTime? placed)
     {
         Refresh();
         var playing = _playing();
@@ -117,6 +125,8 @@ public sealed class SaveTrail : IDisposable
         {
             for (var i = _runs.Count - 1; i >= 0 && touch is null; i--)
             {
+                if (!Followed(_runs[i]))
+                    continue;
                 touch = _runs[i].Touches.LastOrDefault(Counts);
                 run = _runs[i];
                 current = run.Process == playing && _runs.FindLastIndex(r => r.Process == playing) == i;
@@ -126,7 +136,7 @@ public sealed class SaveTrail : IDisposable
             return null;
         if (current)
             return touch;
-        return run.RunId is { } id && fileOf(id) == file ? touch : null;
+        return tied(Seen(run)) ? touch : null;
     }
 
     void Poll()
@@ -178,7 +188,7 @@ public sealed class SaveTrail : IDisposable
                 _rest.Clear();
                 _rest.Append(text, end + 1, text.Length - end - 1);
                 foreach (var line in text[..end].Split('\n'))
-                    if (Take(line.TrimEnd('\r')) is { } touch)
+                    if (Take(line.TrimEnd('\r')) is { } touch && Followed(_runs.Last(r => r.Process == touch.Process)))
                         _untold.Add(touch);
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
@@ -192,7 +202,8 @@ public sealed class SaveTrail : IDisposable
 
     SaveTouch? Take(string line)
     {
-        if (!line.Contains(Loaded, StringComparison.Ordinal) && !line.Contains(Heard, StringComparison.Ordinal) && !line.Contains(Touch, StringComparison.Ordinal))
+        if (!line.Contains(Loaded, StringComparison.Ordinal) && !line.Contains(Heard, StringComparison.Ordinal) && !line.Contains(Touch, StringComparison.Ordinal)
+            && !line.Contains(GroupsOf, StringComparison.Ordinal))
             return null;
         if (line.Length < 30 || line[0] != '[' || line[24] != ']' || line[26] != '['
             || !DateTime.TryParseExact(line.AsSpan(1, 23), Stamp, CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out var time))
@@ -223,6 +234,11 @@ public sealed class SaveTrail : IDisposable
         }
         if (_runs.LastOrDefault(r => r.Process == process) is not { } run)
             return null;
+        if (message.StartsWith(GroupsOf, StringComparison.Ordinal))
+        {
+            run.Port = Port.All.FirstOrDefault(p => message[GroupsOf.Length..].StartsWith(p.ExeName, StringComparison.OrdinalIgnoreCase));
+            return null;
+        }
         if (message == Heard)
         {
             run.Hears = true;

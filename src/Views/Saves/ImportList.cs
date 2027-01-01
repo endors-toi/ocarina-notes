@@ -50,7 +50,7 @@ public sealed class ImportList : KitScrollView
     int Choices(Graphics? g, int pad, int width)
     {
         var y = pad;
-        y = Choice(g, "From another port", "Saves of Triforce, HeyListen, Longshot, Project ReLink, Ocarina Reborn, NX2navi, NX2Saria, Rekarina and the Switch emulators, found on this PC.", pad, y, width, OpenPorts) + S(Gap);
+        y = Choice(g, "From another port", "Saves of Triforce, Hookshot, HeyListen, Longshot, Project ReLink, Ocarina Reborn, NX2navi, NX2Saria, Rekarina and the Switch emulators, found on this PC.", pad, y, width, OpenPorts) + S(Gap);
         y = Choice(g, "From a folder", "A save's own folder, or the folder that holds it.", pad, y, width, _owner.ChooseFolder);
         return y + pad;
     }
@@ -88,7 +88,7 @@ public sealed class ImportList : KitScrollView
         if (_searching || _searched)
             return;
         _searching = true;
-        var live = _keeper.Selected.Live() is { } folder ? Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder)) : null;
+        var live = SaveSet.ProfileIn(_config.Place.SaveRoot) is { } folder ? Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder)) : null;
         var table = _data.Current;
         var stop = _stop.Token;
         Task.Run(() =>

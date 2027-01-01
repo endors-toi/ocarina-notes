@@ -5,6 +5,9 @@ static class Program
     [STAThread]
     static void Main(string[] args)
     {
+        if (Installation.Elsewhere() is { } own && Installation.Defer(own, args))
+            return;
+
         using var mutex = new Mutex(true, @"Local\OcarinaNotes", out var owned);
         if (!owned && args.Contains(TrayApp.SwitchFlag))
         {

@@ -35,6 +35,7 @@ public sealed class SavesView : JournalPageView
     readonly HashSet<string> _added = new(StringComparer.OrdinalIgnoreCase);
     readonly Dictionary<string, long> _banked = new(StringComparer.Ordinal);
     IReadOnlyList<FileView> _files = Array.Empty<FileView>();
+    IReadOnlyDictionary<string, IReadOnlyList<string>> _live = new Dictionary<string, IReadOnlyList<string>>();
     string? _filesKey;
     bool _filesReading;
     DateTime _checked = DateTime.MinValue;
@@ -50,7 +51,7 @@ public sealed class SavesView : JournalPageView
         _notice = notice;
         _list = new SavesList(this, names, studio);
         if (switched is not null)
-            _list.Message = $"Switched to {switched}, the save Triforce plays.";
+            _list.Message = $"Switched to {switched}.";
         _card = new KitCard("Your saves", _list);
         _card.HeaderAction("Import", OpenImport).Glyph = KitGlyph.Import;
         Controls.Add(_card);
@@ -68,6 +69,12 @@ public sealed class SavesView : JournalPageView
     internal double Played() => _played();
 
     internal ISavePort Port => _keeper.Selected;
+
+    internal bool HasTriforce => _keeper.Config.HasTriforce;
+
+    internal IReadOnlyList<string> PortsOf(LibrarySave save) => _live.TryGetValue(save.Id, out var ports) ? ports : Array.Empty<string>();
+
+    IReadOnlyList<Followed> OtherPorts() => _keeper.Config.KnownPorts().Where(k => k.Port != OcarinaNotes.Port.Triforce && k.Port.Matches(k.Folder)).ToList();
 
     internal bool Running { get; private set; }
 
@@ -103,14 +110,16 @@ public sealed class SavesView : JournalPageView
         _checked = DateTime.Now;
         _checking = true;
         var port = Port;
-        var folder = port.Folder;
+        var here = HasTriforce;
+        var folder = here ? port.Folder : "";
+        var others = OtherPorts();
         Task.Run(() =>
         {
             bool running;
             string key;
             try
             {
-                running = port.Running();
+                running = here && port.Running();
             }
             catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException)
             {
@@ -118,7 +127,7 @@ public sealed class SavesView : JournalPageView
             }
             try
             {
-                key = FilesKey(folder);
+                key = $"{FilesKey(folder)}#{string.Join("|", others.Select(o => Stamp(PortPlace.Of(o.Port, o.Folder).SaveRoot)))}";
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
@@ -145,11 +154,34 @@ public sealed class SavesView : JournalPageView
         for (var number = 1; number <= TriforceFiles.Count; number++)
         {
             var save = Path.Combine(TriforceFiles.RootOf(folder, number), "save");
-            parts.Add(!Directory.Exists(save)
-                ? "-"
-                : string.Join(",", Directory.EnumerateDirectories(save).Select(d => $"{Path.GetFileName(d)}@{Directory.GetLastWriteTimeUtc(d).Ticks}")));
+            parts.Add(Stamp(save));
         }
         return string.Join("|", parts);
+    }
+
+    static string Stamp(string save) => !Directory.Exists(save)
+        ? "-"
+        : string.Join(",", Directory.EnumerateDirectories(save).Select(d => $"{Path.GetFileName(d)}@{Directory.GetLastWriteTimeUtc(d).Ticks}"));
+
+    IReadOnlyDictionary<string, IReadOnlyList<string>> LiveIn(IReadOnlyList<Followed> others)
+    {
+        var live = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
+        foreach (var (port, at) in others)
+        {
+            try
+            {
+                if (SaveSet.ProfileIn(PortPlace.Of(port, at).SaveRoot) is not { } profile)
+                    continue;
+                var set = SaveSet.Read(profile, null);
+                if (set.Problems.Count == 0 && _keeper.Library.Holder(set, port.Name) is { } holder)
+                    live[holder.Id] = live.GetValueOrDefault(holder.Id, Array.Empty<string>()).Append(port.Name).ToList();
+            }
+            catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException)
+            {
+                _log.Write($"Saves: the save in {port.Name} could not be read: {e.Message}");
+            }
+        }
+        return live;
     }
 
     void ReadFiles(string key)
@@ -157,7 +189,8 @@ public sealed class SavesView : JournalPageView
         if (_filesReading)
             return;
         _filesReading = true;
-        var folder = Port.Folder;
+        var folder = HasTriforce ? Port.Folder : "";
+        var others = OtherPorts();
         var table = _data.Current;
         Task.Run(() =>
         {
@@ -178,10 +211,10 @@ public sealed class SavesView : JournalPageView
                             views.Add(new FileView(file, false, null, null, true));
                             continue;
                         }
-                        var holder = _keeper.Library.Holder(set);
-                        if (holder is null && set.Newest is { } newest && !_keeper.Plays(file) && _added.Add($"{file.Root}|{newest.Hash}"))
+                        var holder = _keeper.Library.Holder(set, "Triforce");
+                        if (holder is null && set.Newest is { } newest && !_keeper.Restarts(file) && _added.Add($"{file.Root}|{newest.Hash}"))
                         {
-                            holder = _keeper.Library.Add(set, "Port Triforce", null);
+                            holder = _keeper.Library.Add(set, "Port Triforce", null, "Triforce");
                             _log.Write(holder is null
                                 ? $"Saves: the save in {file.Name} could not be added to the library"
                                 : $"Saves: the save in {file.Name} was new to the library; it is kept as {holder.Id}");
@@ -194,6 +227,7 @@ public sealed class SavesView : JournalPageView
                         views.Add(new FileView(file, false, null, null, true));
                     }
                 }
+            var live = LiveIn(others);
             void Drop(IEnumerable<FileView> dropped)
             {
                 foreach (var view in dropped)
@@ -204,6 +238,7 @@ public sealed class SavesView : JournalPageView
                 _filesReading = false;
                 var old = _files;
                 _files = views;
+                _live = live;
                 _filesKey = key;
                 Drop(old);
                 _list.Refill();
@@ -317,7 +352,7 @@ public sealed class SavesView : JournalPageView
             return;
         }
         var shown = save.Shown(_names);
-        if (AskFile($"Loading: {shown}", $"Choose the file {shown} goes into. The game finds it there at once, and the save already in that file stays in your library.") is not { } file)
+        if (AskFile($"Loading: {shown}", $"Choose the file {shown} goes into. The game finds it there at once, and the save already in that file stays in your library.{Beyond(save)}") is not { } file)
             return;
         string? refused;
         try
@@ -337,7 +372,7 @@ public sealed class SavesView : JournalPageView
         }
         if (_keeper.Plays(file) || file.Current)
         {
-            _list.Message = $"{shown} is in {file.Name}, the file Triforce plays. Ocarina Notes restarts onto it.";
+            _list.Message = $"{shown} is in {file.Name}, the file Triforce plays.{(_keeper.Restarts(file) ? " Ocarina Notes restarts onto it." : "")}";
             _keeper.BeginPending();
             return;
         }
@@ -348,11 +383,23 @@ public sealed class SavesView : JournalPageView
         _keeper.BeginPending();
     }
 
+    string Beyond(LibrarySave save)
+    {
+        try
+        {
+            return TriforceSaves.UnlistedLine(SaveSet.Read(save.Copy, null), _names.Location) is { } line ? $"\n\n{line}" : "";
+        }
+        catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException)
+        {
+            return "";
+        }
+    }
+
     internal void PlayNext(TriforceFile file)
     {
         var refused = _keeper.PlayNext(file);
         _filesKey = null;
-        _list.Message = refused ?? $"Triforce plays {file.Name} at its next start. Ocarina Notes restarts onto its save.";
+        _list.Message = refused ?? $"Triforce plays {file.Name} at its next start.{(_keeper.Config.OnTriforce ? " Ocarina Notes restarts onto its save." : "")}";
     }
 
     TriforceFile? AskFile(string heading, string intro)

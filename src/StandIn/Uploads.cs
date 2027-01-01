@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 
 namespace OcarinaNotes;
@@ -13,7 +14,10 @@ public sealed class KeptUpload
     public string? ContentType { get; set; }
     public string? Scarecrow { get; set; }
 
-    public string File => Path.Combine(DataDir.Uploads, Id);
+    [JsonIgnore]
+    public string? Folder { get; set; }
+
+    public string File => Path.Combine(Folder ?? DataDir.Uploads, Id);
 }
 
 public sealed partial class Uploads
@@ -28,7 +32,23 @@ public sealed partial class Uploads
 
     public event Action<KeptUpload>? Completed;
 
-    public Uploads(Logger log) => _log = log;
+    readonly string? _folder;
+
+    string Root => _folder ?? DataDir.Uploads;
+
+    public Uploads(Logger log, string? folder = null)
+    {
+        _log = log;
+        _folder = folder;
+    }
+
+    KeptUpload? Parse(string meta)
+    {
+        var upload = JsonSerializer.Deserialize<KeptUpload>(System.IO.File.ReadAllText(meta));
+        if (upload is not null)
+            upload.Folder = _folder;
+        return upload;
+    }
 
     public string Issue()
     {
@@ -43,13 +63,13 @@ public sealed partial class Uploads
         var kept = new List<KeptUpload>();
         try
         {
-            if (!Directory.Exists(DataDir.Uploads))
+            if (!Directory.Exists(Root))
                 return kept;
-            foreach (var meta in Directory.EnumerateFiles(DataDir.Uploads, "*.json"))
+            foreach (var meta in Directory.EnumerateFiles(Root, "*.json"))
             {
                 try
                 {
-                    var upload = JsonSerializer.Deserialize<KeptUpload>(System.IO.File.ReadAllText(meta));
+                    var upload = Parse(meta);
                     if (upload is not null && IdPattern().IsMatch(upload.Id) && System.IO.File.Exists(upload.File))
                         kept.Add(upload);
                 }
@@ -228,6 +248,7 @@ public sealed partial class Uploads
         var upload = new KeptUpload
         {
             Id = id,
+            Folder = _folder,
             Issued = session.Issued,
             Completed = DateTime.Now,
             Size = session.Data.Length,
@@ -248,12 +269,12 @@ public sealed partial class Uploads
 
     KeptUpload? Kept(string id)
     {
-        var meta = Path.Combine(DataDir.Uploads, id + ".json");
+        var meta = Path.Combine(Root, id + ".json");
         try
         {
             if (!System.IO.File.Exists(meta))
                 return null;
-            var upload = JsonSerializer.Deserialize<KeptUpload>(System.IO.File.ReadAllText(meta));
+            var upload = Parse(meta);
             return upload is not null && upload.Id == id && System.IO.File.Exists(upload.File) ? upload : null;
         }
         catch (Exception e)

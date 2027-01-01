@@ -6,16 +6,102 @@ namespace OcarinaNotes;
 public sealed class Config
 {
     public string TriforceFolder { get; set; } = "";
+    public string OtherPort { get; set; } = "";
+    public Dictionary<string, string> PortFolders { get; set; } = new();
+
+    public Dictionary<string, string> PortUsers { get; set; } = new();
+    public string LastPort { get; set; } = "";
+    public List<string> SetupPorts { get; set; } = new();
+    public string GameFiles { get; set; } = "";
+
+    Followed? _followed;
 
     [JsonIgnore]
-    public Port Selected => Port.ByName("Triforce");
+    public Port Selected => _followed?.Port ?? Port.Triforce;
 
     [JsonIgnore]
-    public string GameFolder
+    public string GameFolder => _followed is { } followed ? followed.Folder : Triforce;
+
+    [JsonIgnore]
+    public PortPlace Place => PortPlace.Of(Selected, GameFolder);
+
+    [JsonIgnore]
+    public bool OnTriforce => Selected == Port.Triforce;
+
+    [JsonIgnore]
+    public string Triforce
     {
         get => Installation.GameFolder ?? TriforceFolder;
-        set => TriforceFolder = Installation.Installed ? "" : value;
+        set => TriforceFolder = Installation.GameFolder is null ? value : "";
     }
+
+    [JsonIgnore]
+    public bool HasTriforce => Port.Triforce.Matches(Triforce);
+
+    [JsonIgnore]
+    public GameSource Files => _files ??= GameFilesOf().Source;
+
+    [JsonIgnore]
+    public string? FilesProblem { get; private set; }
+
+    [JsonIgnore]
+    public string? FilesFrom { get; private set; }
+
+    public void FilesChanged() => _files = null;
+
+    GameSource? _files;
+
+    (GameSource Source, string? Problem) GameFilesOf()
+    {
+        FilesProblem = null;
+        FilesFrom = null;
+        var own = KnownPorts().OrderByDescending(k => k.Port == Selected);
+        foreach (var known in own)
+            if (known.Port.Matches(known.Folder) && (known.Port == Selected || known.Port.OtherGame(known.Folder) is null)
+                && GameSource.Of(known.Port.PackageIn(known.Folder)) is { } found)
+            {
+                FilesFrom = known.Port.Name;
+                return (found, null);
+            }
+        if (GameFiles.Length > 0)
+        {
+            var (chosen, problem) = GameSource.Chosen(GameFiles);
+            FilesProblem = problem;
+            if (chosen is not null)
+                return (chosen, null);
+        }
+        return (GameSource.None, FilesProblem);
+    }
+
+    public void Follow(Followed followed)
+    {
+        _followed = followed;
+        _files = null;
+    }
+
+    public string FolderOf(Port port) => port == Port.Triforce ? Triforce : PortFolders.GetValueOrDefault(port.Name, "");
+
+    public void SetFolder(Port port, string folder)
+    {
+        if (port == Port.Triforce)
+            Triforce = folder;
+        else
+            PortFolders = new Dictionary<string, string>(PortFolders) { [port.Name] = folder };
+    }
+
+    public void SetUser(Port port, string? user)
+    {
+        var users = new Dictionary<string, string>(PortUsers);
+        if (user is null)
+            users.Remove(port.Name);
+        else
+            users[port.Name] = user;
+        PortUsers = users;
+        PortPlace.Users = users;
+    }
+
+    public IReadOnlyList<Followed> KnownPorts() =>
+        Port.All.Select(p => new Followed(p, FolderOf(p))).Where(k => k.Folder.Length > 0).ToList();
 
     public bool ShortcutStart { get; set; } = false;
     public bool ShortcutDesktop { get; set; } = false;
@@ -106,6 +192,7 @@ public sealed class Config
     public bool PauseTab => TabScreen != TabScreen.None;
     public bool TestControls { get; set; } = false;
     public List<string> TestMods { get; set; } = new();
+    public string TestScan { get; set; } = "";
     public string TestTabEnvSet { get; set; } = "";
     public int CapturesDays { get; set; } = 0;
     public int CapturesMegabytes { get; set; } = 5120;
@@ -156,8 +243,9 @@ public sealed class Config
         }
         var text = File.ReadAllText(path);
         var config = JsonSerializer.Deserialize<Config>(text) ?? new Config();
-        if (Installation.Installed)
+        if (Installation.GameFolder is not null)
             config.TriforceFolder = "";
+        PortPlace.Users = config.PortUsers;
         if (JsonSerializer.Serialize(config, Options) != text)
             config.Save(path);
         return config;

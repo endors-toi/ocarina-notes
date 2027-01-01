@@ -7,6 +7,8 @@ public sealed record GameSession(DateTime Start, DateTime End, int File, IReadOn
 {
     public ProxyRun? Run { get; init; }
 
+    public bool Cheats { get; init; }
+
     public bool Wrote(RunState state) =>
         state.Slot.Saved is { } saved && saved >= Start && saved <= End && state.Files.Contains(File)
         && (Run is not { Hears: true } heard || heard.Touches.Any(t => t.Wrote(state.Slot)));
@@ -21,11 +23,11 @@ public sealed record GameSession(DateTime Start, DateTime End, int File, IReadOn
 
 public static class GameSessions
 {
-    const int Kept = 4;
+    const int Kept = PortPlace.OlderLogs;
     const int HeadLines = 4000;
     static readonly Regex Played = new(@"^\[[^\]]*\] save files: file (\d+) of \d+", RegexOptions.CultureInvariant);
     static readonly Regex Identified = new(@"^\[[^\]]*\] run_id: ([0-9a-f]+)$", RegexOptions.CultureInvariant);
-    static readonly Regex Loaded = new(@"^\[[^\]]*\] mods: (.+): \d+ RomFS files?$", RegexOptions.CultureInvariant);
+    static readonly Regex Loaded = new(@"^\[[^\]]*\] mods: (.+): \d+ RomFS files?(?: \(.*\)|, .*)?$", RegexOptions.CultureInvariant);
     static readonly Regex Built = new(@"^\[[^\]]*\] mods: (.+?) (?:is built into the game|changed since the game was built)", RegexOptions.CultureInvariant);
     static readonly char[] Separators = ['/', '\\'];
     static readonly object Lock = new();
@@ -33,35 +35,55 @@ public static class GameSessions
 
     sealed record Head(int File, IReadOnlyList<string> Mods, string? RunId);
 
-    static string LogPath(string game, int number) =>
-        Path.Combine(game, number == 0 ? "triforce_log.txt" : $"triforce_log.{number.ToString(CultureInfo.InvariantCulture)}.txt");
+    static readonly TimeSpan Started = TimeSpan.FromSeconds(30);
+    const string OwnMods = "system/";
 
-    public static IReadOnlyList<GameSession> Read(string game, int? playing, IReadOnlyList<ProxyRun> runs)
+    public static bool Tied(PortPlace place, ProxyRun run)
+    {
+        var logs = Enumerable.Range(0, PortPlace.OlderLogs + 1).Select(place.Log).Where(File.Exists).ToList();
+        try
+        {
+            return run.RunId is { } id
+                ? logs.Any(l => HeadOf(l, place).RunId == id)
+                : logs.Count(l => (File.GetCreationTime(l) - run.Loaded).Duration() <= Started) == 1;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    static ProxyRun? Beside(DateTime created, IReadOnlyList<ProxyRun> runs) =>
+        runs.Where(r => r.RunId is null && (r.Loaded - created).Duration() <= Started).ToList() is [var only] ? only : null;
+
+    public static IReadOnlyList<GameSession> Read(PortPlace place, int? playing, IReadOnlyList<ProxyRun> runs)
     {
         var running = playing is not null;
         var sessions = new List<GameSession>();
-        if (game.Length == 0)
+        if (place.Folder.Length == 0)
             return sessions;
         DateTime? before = null;
         for (var number = Kept; number >= 0; number--)
         {
-            var path = LogPath(game, number);
+            var path = place.Log(number);
             try
             {
                 if (!File.Exists(path))
                     continue;
-                var start = Whole(File.GetCreationTime(path));
+                var created = File.GetCreationTime(path);
+                var start = Whole(created);
                 var end = number == 0 && running ? DateTime.Now : File.GetLastWriteTime(path);
                 if (before is { } last && start < last)
                     start = last;
                 before = end;
                 if (start > end)
                     continue;
-                var head = HeadOf(path);
+                var head = HeadOf(path, place);
                 if (head.File == 0)
                     continue;
                 var live = number == 0 && running;
-                sessions.Add(new GameSession(start, end, head.File, head.Mods, head.RunId, live).With(runs, live ? playing : null));
+                var session = new GameSession(start, end, head.File, head.Mods, head.RunId, live).With(runs, live ? playing : null);
+                sessions.Add(session.Run is null && place.Port != Port.Triforce && Beside(created, runs) is { } run ? session with { Run = run } : session);
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
@@ -74,12 +96,13 @@ public static class GameSessions
     {
         if (game.Length == 0)
             return null;
+        var place = PortPlace.Of(Port.Triforce, game);
         for (var number = 0; number <= Kept; number++)
         {
-            var path = LogPath(game, number);
+            var path = place.Log(number);
             try
             {
-                if (File.Exists(path) && HeadOf(path) is { } head && head.RunId == runId)
+                if (File.Exists(path) && HeadOf(path, place) is { } head && head.RunId == runId)
                     return head.File == 0 ? null : head.File;
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
@@ -91,14 +114,14 @@ public static class GameSessions
 
     static DateTime Whole(DateTime time) => new(time.Ticks - time.Ticks % TimeSpan.TicksPerSecond, time.Kind);
 
-    static Head HeadOf(string path)
+    static Head HeadOf(string path, PortPlace place)
     {
         var created = File.GetCreationTimeUtc(path);
         var length = new FileInfo(path).Length;
         lock (Lock)
             if (Heads.TryGetValue(path, out var known) && known.Created == created && (known.Whole || known.Length == length))
                 return known.Head;
-        var file = 0;
+        var file = place.Port == Port.Triforce ? 0 : 1;
         string? id = null;
         var mods = new List<string>();
         var lines = 0;
@@ -110,7 +133,10 @@ public static class GameSessions
                 else if (Played.Match(line) is { Success: true } played)
                     file = int.Parse(played.Groups[1].Value, CultureInfo.InvariantCulture);
                 else if (Loaded.Match(line) is { Success: true } loaded)
-                    Add(mods, loaded.Groups[1].Value);
+                {
+                    if (place.Port.Family != PortFamily.Profile || !loaded.Groups[1].Value.StartsWith(OwnMods, StringComparison.Ordinal))
+                        Add(mods, loaded.Groups[1].Value);
+                }
                 else if (Built.Match(line) is { Success: true } built)
                     Add(mods, ModOf(built.Groups[1].Value));
             }
